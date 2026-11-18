@@ -127,3 +127,55 @@ def census_from_step_summary(summary: dict) -> dict:
             if isinstance(v, int) and not isinstance(v, bool) and v > 0:
                 out[k] = v
     return out
+
+
+def merge_census(inherited: dict, own: dict) -> dict:
+    """Merge an inherited census (the upstream enhance-side drops stamped
+    into the dataset's metadata) with the analyzer's own classes.
+
+    #718 (the r1-F2 catch): the DEFAULT scan path truncates in ENHANCE
+    (``--limit`` with enhance on) and diff-filters there too — the
+    analyzer then reads the already-narrowed dataset and its own drop
+    counters are all zero, so the limit/diff classes were invisible on
+    every surface. The enhancer stamps its drops into the enhanced
+    dataset's ``metadata.not_analyzed``; the analyzer merges them with
+    its own (the per-class counts SUM — the two sides never drop the
+    same unit: the enhancer's output carries only survivors, so the
+    analyzer's own diff/limit filters fire on an already-filtered
+    population and contribute zero for those classes).
+
+    The errors/incomplete classes are the ANALYZER's own (the enhancer's
+    per-unit failures ride the enhance step's own accounting) — an
+    inherited errors/incomplete block is IGNORED (never trusted from the
+    dataset's metadata).
+    """
+    out = dict(own or {})
+    for k in ("diff_filter", "limit"):
+        v = (inherited or {}).get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            out[k] = out.get(k, 0) + v
+    inh_ef = (inherited or {}).get("exploitable_filter")
+    if isinstance(inh_ef, dict):
+        c = inh_ef.get("count")
+        if isinstance(c, int) and not isinstance(c, bool) and c > 0:
+            own_ef = out.get("exploitable_filter")
+            own_count = 0
+            own_uncls = 0
+            if isinstance(own_ef, dict):
+                _c = own_ef.get("count")
+                if isinstance(_c, int) and not isinstance(_c, bool):
+                    own_count = _c
+                _u = own_ef.get(SENTINEL_UNCLASSIFIED)
+                if isinstance(_u, int) and not isinstance(_u, bool):
+                    own_uncls = _u
+            merged = {"count": own_count + c}
+            _u = inh_ef.get(SENTINEL_UNCLASSIFIED)
+            if isinstance(_u, int) and not isinstance(_u, bool) and _u > 0:
+                total_u = own_uncls + _u
+                if total_u > 0:
+                    merged[SENTINEL_UNCLASSIFIED] = total_u
+            elif own_uncls > 0:
+                merged[SENTINEL_UNCLASSIFIED] = own_uncls
+            if merged["count"] > 0:
+                out["exploitable_filter"] = merged
+    return out

@@ -656,6 +656,32 @@ def _summary_statistics_block(pipeline_data: dict) -> str:
         if isinstance(total, int) and total != analyzed:
             base += f" of {total}"
         lines.append(base + extra)
+    # #718 (the r1-F8 catch): the not-analyzed census renders its reason
+    # line in the deterministic block (the per-reason counts — a scan
+    # that skipped units must never read identical to one that analyzed
+    # everything in the human-facing summary). Present-only, validated
+    # by the reader (a hostile stats block never fabricates a count).
+    from core.scan_census import census_from_step_summary
+    _census = census_from_step_summary(stats)
+    if _census:
+        _parts = []
+        for _k, _v in _census.items():
+            if _k == "exploitable_filter" and isinstance(_v, dict):
+                _d = f"exploitable filter {_v.get('count', 0)}"
+                _u = _v.get("unclassified")
+                if isinstance(_u, int) and _u > 0:
+                    _d += f" ({_u} unclassified)"
+                _parts.append(_d)
+            elif _k == "errors" and isinstance(_v, dict):
+                _errs = ", ".join(f"{_kk}: {_vv}" for _kk, _vv in _v.items())
+                _parts.append(f"errored ({_errs})")
+            elif isinstance(_v, int):
+                _label = {"diff_filter": "diff filter",
+                          "limit": "limit truncation",
+                          "incomplete": "no verdict"}.get(_k, _k)
+                _parts.append(f"{_label}: {_v}")
+        if _parts:
+            lines.append("- Not analyzed: " + "; ".join(_parts))
     vi = stats.get("findings_input")
     va = stats.get("units_analyzed_total")
     if isinstance(vi, int) and isinstance(va, int):

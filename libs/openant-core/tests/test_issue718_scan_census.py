@@ -342,3 +342,251 @@ def test_the_clean_scan_surfaces_stay_byte_identical_shaped(
     with open(os.path.join(out, "pipeline_output.json")) as fh:
         po = json.load(fh)
     assert "not_analyzed" not in po["pipeline_stats"]
+
+
+# ---------------------------------------------------------------------------
+# the r1 remediation pins
+# ---------------------------------------------------------------------------
+
+def test_the_enhance_side_drops_are_stamped_and_merged(tmp_path, monkeypatch):
+    """F2 (the r1 catch): the DEFAULT scan path truncates and diff-filters
+    in ENHANCE — the enhancer stamps its drops into the enhanced
+    dataset's metadata, and the analyzer MERGES them with its own (its
+    own diff/limit counters are zero on the already-narrowed population,
+    so without the merge a --limit scan read as fully analyzed on every
+    surface)."""
+    from core import enhancer as enh
+    import utilities.context_enhancer as _ce
+    import utilities.llm as _llm_mod
+    from utilities.llm import PhaseBinding
+
+    class _FakeAdapter:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+        def validate(self, model):
+            pass
+
+    class _StubRegistry:
+        config_name = "openant-default"
+
+        def get(self, phase):
+            return PhaseBinding(phase=phase, adapter=_FakeAdapter(),
+                                model="claude-test", provider_name="anthropic")
+
+    _received = {}
+
+    class _DummyEnhancer:
+        def __init__(self, **kw):
+            pass
+
+        def enhance_dataset(self, dataset, progress_callback=None, **kw):
+            _received["units"] = len(dataset.get("units", []))
+            return dataset
+
+        def enhance_dataset_agentic(self, dataset, **kw):
+            _received["units"] = len(dataset.get("units", []))
+            return dataset
+
+    # the enhance leg: 10 units, 3 diff-selected, --limit 2
+    units = [{"id": f"f:{i}", "code": "x=1", "diff_selected": i < 3}
+             for i in range(10)]
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(json.dumps({"units": units, "metadata": {}}))
+    monkeypatch.setattr(enh, "configure_rate_limiter", lambda **k: None)
+    monkeypatch.setattr(enh, "load_config_file", lambda *a, **k: object())
+    monkeypatch.setattr(enh, "resolve_llm_config", lambda *a, **k: object())
+    monkeypatch.setattr(enh, "build_phase_registry",
+                        lambda *a, **k: _StubRegistry())
+    monkeypatch.setattr(_llm_mod, "probe_registry_or_raise",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(_ce, "ContextEnhancer", _DummyEnhancer)
+
+    enhanced_path = tmp_path / "enhanced.json"
+    enh.enhance_dataset(
+        dataset_path=str(dataset_path), output_path=str(enhanced_path),
+        mode="single-shot", limit=2)
+
+    # the enhancer received exactly the 2 diff-selected survivors
+    assert _received["units"] == 2, _received
+    enhanced = json.loads(enhanced_path.read_text())
+    stamped = enhanced.get("metadata", {}).get("not_analyzed")
+    assert stamped == {"diff_filter": 7, "limit": 1}, stamped
+
+    # the analyzer's own counters on the NARROWED population are zero —
+    # the merge is what carries the inherited classes through
+    result, _ = _drive_run_analysis(
+        tmp_path, monkeypatch, enhanced["units"], name="out_merged")
+    assert result.not_analyzed is None, (
+        "the analyzer's OWN counters must be zero on the narrowed "
+        "population — the merge is what carries the inherited classes")
+    from core.scan_census import merge_census
+    merged = merge_census(stamped, {})
+    assert merged == {"diff_filter": 7, "limit": 1}, merged
+    # the merge sums when both sides drop
+    both = merge_census({"diff_filter": 7, "limit": 1},
+                        {"diff_filter": 2, "limit": 3})
+    assert both == {"diff_filter": 9, "limit": 4}, both
+
+
+def test_the_analyzer_merges_the_inherited_census(tmp_path, monkeypatch):
+    """The analyzer's end of F2: a dataset whose metadata carries an
+    inherited not_analyzed block — the final census on AnalyzeResult and
+    in _summary.json is the MERGED shape (the inherited drops + the
+    run's own errors)."""
+    from core import analyzer as analyzer_mod
+
+    units = [{"id": "f:a", "code": "x=1"}, {"id": "f:b", "code": "x=1"}]
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(json.dumps({
+        "units": units,
+        "metadata": {"not_analyzed": {"diff_filter": 4, "limit": 2}}}))
+    errors = {"f:a": ("Error code: 429 - quota exceeded",
+                      {"type": "rate_limit", "kind": "quota"})}
+    # drive with the dataset path overridden: reuse the helper's shape
+    from utilities.llm_client import reset_warning_state
+    reset_warning_state()
+
+    def fake_process_unit(binding, unit, i, json_corrector, app_context,
+                          max_tokens=None):
+        uid = unit["id"]
+        if uid in errors:
+            msg, info = errors[uid]
+            result = {"unit_id": uid, "verdict": "ERROR",
+                      "finding": "error", "error": msg, "error_info": info}
+        else:
+            result = {"unit_id": uid, "verdict": "SAFE", "finding": "safe"}
+        return {"index": i, "result": result, "route_key": uid,
+                "code_for_route": "", "finding": result["finding"],
+                "elapsed": 0.01, "error": None, "worker": "w", "usage": {}}
+
+    monkeypatch.setattr(analyzer_mod, "_process_unit", fake_process_unit)
+    monkeypatch.setattr(analyzer_mod, "_analyze_fingerprint",
+                        lambda binding, ctx_sha=None:
+                        {"key_digest": "sha256:test"})
+    from utilities.llm import PhaseBinding
+
+    class _Adapter:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+    class _FakeRegistry:
+        def get(self, phase):
+            return PhaseBinding(phase=phase, adapter=_Adapter(),
+                                model="m", provider_name="anthropic")
+
+    run_dir = tmp_path / "out_inherited"
+    result = analyzer_mod.run_analysis(
+        str(dataset_path), str(run_dir), registry=_FakeRegistry(), workers=1)
+    reset_warning_state()
+
+    assert result.not_analyzed == {
+        "diff_filter": 4, "limit": 2, "errors": {"quota": 1}}, (
+        result.not_analyzed)
+    summary = json.loads(
+        (run_dir / "analyze_checkpoints" / "_summary.json").read_text())
+    assert summary.get("not_analyzed") == result.not_analyzed
+
+
+def test_the_negative_limit_counts_the_real_drop(tmp_path, monkeypatch):
+    """F5 (the r1 catch): a negative --limit drops exactly the slice's
+    tail — the census counts before-minus-after, never
+    len - min(len, limit) (which miscounted len+1)."""
+    from core.analyzer import _apply_limit
+    units = [{"id": f"f:{i}", "code": "x=1"} for i in range(5)]
+    kept = _apply_limit(units, -1)
+    assert len(kept) == 4  # the slice drops exactly one
+    # the census site's arithmetic is the same before-minus-after shape;
+    # pin it through the builder's guard: a negative never lands
+    assert build_not_analyzed_census(limit=5 - len(kept)) == {"limit": 1}
+
+
+def test_the_scan_report_carries_the_census(tmp_path, monkeypatch):
+    """F7 (the r1 catch): scan.report.json — the operator's aggregate —
+    carries the census (present-only, sourced from the analyze step
+    report's summary)."""
+    import os
+    repo = str(tmp_path / "repo")
+    os.makedirs(repo)
+    with open(os.path.join(repo, "a.py"), "w") as fh:
+        fh.write("def f(): pass\n")
+    out = str(tmp_path / "out")
+    os.makedirs(out)
+    census = {"diff_filter": 2, "errors": {"quota": 1}}
+    _scan_with_stubbed_analysis(repo, out, monkeypatch, census)
+    with open(os.path.join(out, "scan.report.json")) as fh:
+        agg = json.load(fh)
+    assert agg["summary"]["not_analyzed"] == census, agg["summary"].keys()
+
+
+def test_the_clean_scan_report_gains_no_key(tmp_path, monkeypatch):
+    import os
+    repo = str(tmp_path / "repo")
+    os.makedirs(repo)
+    with open(os.path.join(repo, "a.py"), "w") as fh:
+        fh.write("def f(): pass\n")
+    out = str(tmp_path / "out")
+    os.makedirs(out)
+    _scan_with_stubbed_analysis(repo, out, monkeypatch, None)
+    with open(os.path.join(out, "scan.report.json")) as fh:
+        agg = json.load(fh)
+    assert "not_analyzed" not in agg["summary"]
+
+
+def test_the_human_summary_block_renders_the_census():
+    """F8 (the r1 catch): the deterministic Pipeline Statistics block —
+    a mixed-population scan renders the per-reason line; a clean scan
+    renders nothing new."""
+    from report.generator import _summary_statistics_block
+    dirty = _summary_statistics_block({
+        "pipeline_stats": {
+            "parsed_units": 10, "units_analyzed": 2, "total_units": 2,
+            "not_analyzed": {"diff_filter": 4, "limit": 2,
+                             "exploitable_filter": {"count": 1,
+                                                    "unclassified": 1},
+                             "errors": {"quota": 1}, "incomplete": 0}}})
+    assert "Not analyzed:" in dirty, dirty
+    for want in ("diff filter: 4", "limit truncation: 2",
+                 "exploitable filter 1 (1 unclassified)", "errored (quota: 1)"):
+        assert want in dirty, (want, dirty)
+    clean = _summary_statistics_block({
+        "pipeline_stats": {"parsed_units": 3, "units_analyzed": 3}})
+    assert "Not analyzed" not in clean
+
+
+def test_the_standalone_analyze_step_report_carries_the_census(
+        tmp_path, monkeypatch):
+    """F3 (the r1 catch): the standalone `openant analyze` step report —
+    the ONLY path where --exploitable fires — carries the census."""
+    import argparse
+    from core.schemas import AnalyzeResult, AnalysisMetrics
+
+    census = {"exploitable_filter": {"count": 3, "unclassified": 2},
+              "errors": {"quota": 1}}
+    result = AnalyzeResult(results_path=str(tmp_path / "r.json"),
+                           metrics=AnalysisMetrics(total=3, safe=2, errors=1))
+    result.not_analyzed = census
+
+    import openant.cli as cli
+    # cmd_analyze imports run_analysis lazily in-function: patch the
+    # analyzer MODULE the lazy import resolves from
+    from core import analyzer as _analyzer_mod
+    monkeypatch.setattr(_analyzer_mod, "run_analysis", lambda **kw: result)
+
+    args = argparse.Namespace(
+        output=str(tmp_path / "out"),
+        dataset=str(tmp_path / "dataset.json"),
+        analyzer_output=None, app_context=None, repo_path=None,
+        llm_config=None, verify=False, backoff=30, limit=None,
+        exploitable_all=True, exploitable_only=False, workers=1,
+        checkpoint=None)
+    (tmp_path / "dataset.json").write_text(json.dumps({"units": []}))
+    import contextlib, io
+    with contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        cli.cmd_analyze(args)
+    with open(str(tmp_path / "out" / "analyze.report.json")) as fh:
+        sr = json.load(fh)
+    assert sr["summary"]["not_analyzed"] == census, sr["summary"]

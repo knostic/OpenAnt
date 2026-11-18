@@ -232,8 +232,19 @@ def enhance_dataset(
     # predicate (analyzer.py:523): a diff that selected ZERO units still
     # counts as annotated — filtering to 0 beats spending the limit on
     # unrelated units (sonnet confirm-round catch).
+    # #718: the enhance-side drops are COUNTED and stamped into the
+    # enhanced dataset's metadata (the inherited census the analyzer
+    # merges with its own) — the r1-F2 catch: the DEFAULT scan path
+    # (enhance on) truncated here and diff-filtered here, and the
+    # analyzer's own zero-drop census left the classes invisible on
+    # every surface
+    from core.scan_census import build_not_analyzed_census
+    _enh_census_diff = 0
+    _enh_census_limit = 0
     if any("diff_selected" in u for u in units if isinstance(u, dict)):
+        _pre_diff = len(units)
         units = [u for u in units if isinstance(u, dict) and u.get("diff_selected")]
+        _enh_census_diff = _pre_diff - len(units)
     # #739: the selection mode a --limit run used, stamped over the
     # population the slice ACTUALLY selected from (the #213 diff-selected
     # subset when diff-mode annotated the dataset — the label must never
@@ -246,10 +257,16 @@ def enhance_dataset(
         # the mode is printed so a limited run never reads as a
         # priority-based sample when it is not.
         _limit_mode = limit_mode_for(units, limit)
+        _pre_limit = len(units)
         units = select_units_for_limit(units, limit)
+        _enh_census_limit = _pre_limit - len(units)
         dataset["units"] = units  # so the agentic/single-shot paths enhance only these
         print(f"[Enhance] Limit {limit}: selection mode {_limit_mode}",
               file=sys.stderr)
+    _enh_not_analyzed = build_not_analyzed_census(
+        diff_filter=_enh_census_diff, limit=_enh_census_limit)
+    if _enh_not_analyzed:
+        dataset.setdefault("metadata", {})["not_analyzed"] = _enh_not_analyzed
     print(f"[Enhance] Units to enhance: {len(units)}", file=sys.stderr)
 
     # Set up progress reporter

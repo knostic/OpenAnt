@@ -2,10 +2,10 @@
 package report
 
 import (
-	"sort"
 	"fmt"
 	"github.com/knostic/open-ant-cli/internal/remoteurl"
 	"html/template"
+	"sort"
 	"strings"
 
 	"github.com/microcosm-cc/bluemonday"

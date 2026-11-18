@@ -43,7 +43,8 @@ from utilities.file_io import read_json, write_json
 from utilities.json_corrector import JSONCorrector
 from utilities.llm import DEFAULT_MAX_TOKENS
 from utilities.context_enhancer import _build_error_info, _summary_error_bucket
-from core.scan_census import build_not_analyzed_census
+from core.scan_census import (build_not_analyzed_census,
+                                census_from_step_summary, merge_census)
 from utilities.rate_limiter import (
     get_rate_limiter,
     is_budget_exhausted_error,
@@ -906,11 +907,45 @@ def run_analysis(
     if limit:
         # Priority-sort before truncating so a --limit run keeps the most
         # security-relevant units rather than the alphabetically-first ones.
-        _census_limit = len(units) - min(len(units), limit)
+        _pre_limit = len(units)
         units = _apply_limit(units, limit)
+        # #718 (the r1-F5 catch): counted AFTER the truncation, the same
+        # before-minus-after shape as the other classes — the first draft
+        # computed len - min(len, limit), which MISCOUNTS a negative
+        # --limit (len+1) while _apply_limit's slice drops exactly one
+        _census_limit = _pre_limit - len(units)
 
     total = len(units)
     print(f"[Analyze] Analyzing {total} units...", file=sys.stderr)
+
+    # #718 (the r1-F2 catch): the INHERITED census — the enhance-side
+    # drops stamped into the dataset's metadata (the default scan path
+    # truncates/filters in enhance; this run's own counters are then all
+    # zero for those classes). VALIDATED (a hostile/hand-edited metadata
+    # block reads as nothing); the errors/incomplete classes are this
+    # run's own and never inherited.
+    _inherited = {}
+    _meta = dataset.get("metadata")
+    if isinstance(_meta, dict):
+        _inherited = census_from_step_summary(_meta)
+
+    def _merged_census():
+        """The not-analyzed census this run reports: the inherited
+        enhance-side drops MERGED with this run's own classes (the
+        per-class counts sum — the two sides never drop the same unit).
+        Every _summary.json write site and the final AnalyzeResult read
+        THIS, so the on-disk census and the result's census can never
+        disagree (the r1 remediation catch: the writes carried the own
+        shape only)."""
+        return merge_census(
+            _inherited,
+            build_not_analyzed_census(
+                diff_filter=_census_diff_filter,
+                exploitable_filter=_census_exploitable_filter,
+                exploitable_unclassified=_census_exploitable_unclassified,
+                limit=_census_limit,
+                error_breakdown=_summary_error_breakdown,
+                incomplete=_summary_incomplete)) or None
 
     # Initialize summary tracking for _summary.json
     # Count checkpointed units to seed the counters and sum existing usage
@@ -993,7 +1028,11 @@ def run_analysis(
     checkpoint.write_summary(total, _summary_completed, _summary_errors,
                              _summary_error_breakdown, phase="in_progress",
                              usage=_usage_dict(), incomplete=_summary_incomplete,
-                             resume_delta=_resume_delta)
+                             resume_delta=_resume_delta,
+                             # #718 (the r1-F4 catch): the initial write too —
+                             # a run killed before the first callback left an
+                             # on-disk _summary.json with no census
+                             not_analyzed=_merged_census())
 
     def _summary_callback(finding, usage=None, error_msg=None,
                          error_info=None):
@@ -1023,13 +1062,7 @@ def run_analysis(
                                  _summary_error_breakdown, phase="in_progress",
                                  usage=_usage_dict(), incomplete=_summary_incomplete,
                                  resume_delta=_resume_delta,
-                                 not_analyzed=build_not_analyzed_census(
-                                     diff_filter=_census_diff_filter,
-                                     exploitable_filter=_census_exploitable_filter,
-                                     exploitable_unclassified=_census_exploitable_unclassified,
-                                     limit=_census_limit,
-                                     error_breakdown=_summary_error_breakdown,
-                                     incomplete=_summary_incomplete) or None)
+                                 not_analyzed=_merged_census())
 
     # --- Stage 1: Detection ---
     results, code_by_route = _run_detection(
@@ -1145,13 +1178,7 @@ def run_analysis(
                                      _summary_error_breakdown, phase="in_progress",
                                      usage=_usage_dict(), incomplete=_summary_incomplete,
                                      resume_delta=_resume_delta,
-                                     not_analyzed=build_not_analyzed_census(
-                                         diff_filter=_census_diff_filter,
-                                         exploitable_filter=_census_exploitable_filter,
-                                         exploitable_unclassified=_census_exploitable_unclassified,
-                                         limit=_census_limit,
-                                         error_breakdown=_summary_error_breakdown,
-                                         incomplete=_summary_incomplete) or None)
+                                     not_analyzed=_merged_census())
 
             # Update checkpoint
             if checkpoint is not None:
@@ -1173,13 +1200,7 @@ def run_analysis(
                              _summary_error_breakdown, phase="done",
                              usage=_usage_dict(), incomplete=_summary_incomplete,
                              resume_delta=_resume_delta,
-                             not_analyzed=build_not_analyzed_census(
-                                 diff_filter=_census_diff_filter,
-                                 exploitable_filter=_census_exploitable_filter,
-                                 exploitable_unclassified=_census_exploitable_unclassified,
-                                 limit=_census_limit,
-                                 error_breakdown=_summary_error_breakdown,
-                                 incomplete=_summary_incomplete) or None)
+                             not_analyzed=_merged_census())
 
     tracking.log_usage("Stage 1", _phase_baseline)
 
@@ -1254,16 +1275,8 @@ def run_analysis(
         errors=counts["errors"],
     )
 
-    # #718: the not-analyzed census (present-only — a fully-analyzed
-    # scan carries NO key; each class names its reason and its count)
-    _not_analyzed = build_not_analyzed_census(
-        diff_filter=_census_diff_filter,
-        exploitable_filter=_census_exploitable_filter,
-        exploitable_unclassified=_census_exploitable_unclassified,
-        limit=_census_limit,
-        error_breakdown=_summary_error_breakdown,
-        incomplete=_summary_incomplete,
-    )
+    # #718: the final census — the merged shape every write site used
+    _not_analyzed = _merged_census()
 
     return AnalyzeResult(
         results_path=results_path,

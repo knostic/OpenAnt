@@ -750,7 +750,13 @@ def cmd_analyze(args):
                 backoff_seconds=args.backoff,
             )
 
-            ctx.summary = {
+            # #718 (the r1-F3 catch): the standalone analyze step report
+            # carries the census too — this is the ONLY path where
+            # --exploitable fires, so without it the classification-drop
+            # class reached no step report, no HTML row, no SARIF
+            _na = getattr(result, "not_analyzed", None)
+            ctx.summary = {"not_analyzed": _na} if _na else {}
+            ctx.summary.update({
                 "total_units": result.metrics.total,
                 "analyzed": result.metrics.total - result.metrics.errors,
                 "verdicts": {
@@ -761,7 +767,7 @@ def cmd_analyze(args):
                     "safe": result.metrics.safe,
                     "errors": result.metrics.errors,
                 },
-            }
+            })
             ctx.outputs = {
                 "results_path": result.results_path,
             }
