@@ -656,10 +656,14 @@ def test_the_chained_enhance_keeps_the_upstream_stamp(tmp_path, monkeypatch):
             return dataset
 
     # the first enhance's output: narrowed by --limit, the stamp carrying
-    # its diff+limit drops
+    # its diff+limit drops. THREE units + the second --limit 1: the
+    # second enhance's OWN limit drop (2) is non-zero, so the stamp
+    # branch fires and the merge must keep the upstream (the r4 catch:
+    # the first draft fed 1 unit with limit=1 — the own drop was 0, the
+    # stamp branch never entered, and the pin passed on the PRE-fix code)
     dp = tmp_path / "enhanced1.json"
     dp.write_text(json.dumps({
-        "units": [{"id": "f:a", "code": "x=1"}],
+        "units": [{"id": f"f:{i}", "code": "x=1"} for i in range(3)],
         "metadata": {"not_analyzed": {"diff_filter": 7, "limit": 2}}}))
     monkeypatch.setattr(enh, "configure_rate_limiter", lambda **k: None)
     monkeypatch.setattr(enh, "load_config_file", lambda *a, **k: object())
@@ -674,6 +678,8 @@ def test_the_chained_enhance_keeps_the_upstream_stamp(tmp_path, monkeypatch):
     enh.enhance_dataset(dataset_path=str(dp), output_path=str(out),
                         mode="single-shot", limit=1)
     stamped = json.loads(out.read_text()).get("metadata", {}).get("not_analyzed")
-    # the second enhance's own drop (1 -> 1: none) merges with the
-    # upstream 7+2 — the upstream survives
-    assert stamped == {"diff_filter": 7, "limit": 2}, stamped
+    # the merge: the own limit drop (3 -> 1 = 2) SUMS with the upstream
+    # 2; the upstream diff_filter 7 carries (no diff markers here — the
+    # inherited count stands). At the PRE-fix head this asserted shape
+    # was {'limit': 2} — the upstream lost.
+    assert stamped == {"diff_filter": 7, "limit": 4}, stamped
