@@ -17,8 +17,7 @@ _CORE_ROOT = Path(__file__).resolve().parents[1]
 if str(_CORE_ROOT) not in sys.path:
     sys.path.insert(0, str(_CORE_ROOT))
 
-from core.scan_census import (  # noqa: E402
-    build_not_analyzed_census, census_from_step_summary)
+
 
 
 # ---------------------------------------------------------------------------
@@ -29,12 +28,14 @@ def test_a_clean_scan_carries_no_census():
     """The #602 contract: a fully-analyzed scan emits NO key — never a
     fabricated zero-class census (the byte-identity of clean artifacts
     depends on the absence)."""
+    from core.scan_census import build_not_analyzed_census
     assert build_not_analyzed_census() == {}
     assert build_not_analyzed_census(diff_filter=0, limit=0,
                                      error_breakdown={}, incomplete=0) == {}
 
 
 def test_each_class_is_present_only():
+    from core.scan_census import build_not_analyzed_census
     c = build_not_analyzed_census(diff_filter=3)
     assert c == {"diff_filter": 3}
     c = build_not_analyzed_census(limit=2)
@@ -49,6 +50,7 @@ def test_the_exploitable_filter_carries_the_unclassified_subcount():
     """The class-informed drop vs the coverage gap: the unclassified
     sub-count is the 'not analyzed, and why' core — present-only inside
     the class object."""
+    from core.scan_census import build_not_analyzed_census
     c = build_not_analyzed_census(exploitable_filter=5,
                                    exploitable_unclassified=2)
     assert c == {"exploitable_filter": {"count": 5, "unclassified": 2}}
@@ -59,6 +61,7 @@ def test_the_exploitable_filter_carries_the_unclassified_subcount():
 
 
 def test_the_errors_class_is_the_breakdown_sorted():
+    from core.scan_census import build_not_analyzed_census
     c = build_not_analyzed_census(error_breakdown={"quota": 4, "api": 1,
                                                    "rate_limit": 2})
     assert c == {"errors": {"api": 1, "quota": 4, "rate_limit": 2}}
@@ -67,6 +70,7 @@ def test_the_errors_class_is_the_breakdown_sorted():
 def test_hostile_counters_never_land():
     """The #697 F3 guard class: a bool is not a count; a non-int never
     lands; a negative never lands. The census never fabricates."""
+    from core.scan_census import build_not_analyzed_census
     assert build_not_analyzed_census(diff_filter=True) == {}
     assert build_not_analyzed_census(diff_filter="3") == {}
     assert build_not_analyzed_census(limit=-2) == {}
@@ -79,6 +83,7 @@ def test_the_reader_validates_the_shape():
     """census_from_step_summary: the inverse projection — a malformed or
     hostile summary reads as nothing to disclose, never a fabricated
     count."""
+    from core.scan_census import census_from_step_summary
     good = {"not_analyzed": {"diff_filter": 3,
                              "exploitable_filter": {"count": 5, "unclassified": 2},
                              "limit": 1,
@@ -496,6 +501,7 @@ def test_the_negative_limit_counts_the_real_drop(tmp_path, monkeypatch):
     """F5 (the r1 catch): a negative --limit drops exactly the slice's
     tail — the census counts before-minus-after, never
     len - min(len, limit) (which miscounted len+1)."""
+    from core.scan_census import build_not_analyzed_census
     from core.analyzer import _apply_limit
     units = [{"id": f"f:{i}", "code": "x=1"} for i in range(5)]
     kept = _apply_limit(units, -1)
