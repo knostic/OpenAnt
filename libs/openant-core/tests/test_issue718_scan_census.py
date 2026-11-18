@@ -618,3 +618,62 @@ def test_the_default_diff_path_never_double_counts(tmp_path, monkeypatch):
     # the limit class still SUMS (the sides drop disjoint units)
     merged = merge_census({"limit": 1}, {"limit": 3})
     assert merged == {"limit": 4}, merged
+
+
+def test_the_chained_enhance_keeps_the_upstream_stamp(tmp_path, monkeypatch):
+    """D1 (the r3 catch): a second enhance over an already-narrowed
+    enhanced dataset MERGES its drops with the inherited block — never
+    overwrites (the upstream drops would be lost: a 10-unit scan whose
+    census says 1 skipped when 9 were)."""
+    from core import enhancer as enh
+    import utilities.context_enhancer as _ce
+    import utilities.llm as _llm_mod
+    from utilities.llm import PhaseBinding
+
+    class _FakeAdapter:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+        def validate(self, model):
+            pass
+
+    class _StubRegistry:
+        config_name = "openant-default"
+
+        def get(self, phase):
+            return PhaseBinding(phase=phase, adapter=_FakeAdapter(),
+                                model="claude-test", provider_name="anthropic")
+
+    class _DummyEnhancer:
+        def __init__(self, **kw):
+            pass
+
+        def enhance_dataset(self, dataset, progress_callback=None, **kw):
+            return dataset
+
+        def enhance_dataset_agentic(self, dataset, **kw):
+            return dataset
+
+    # the first enhance's output: narrowed by --limit, the stamp carrying
+    # its diff+limit drops
+    dp = tmp_path / "enhanced1.json"
+    dp.write_text(json.dumps({
+        "units": [{"id": "f:a", "code": "x=1"}],
+        "metadata": {"not_analyzed": {"diff_filter": 7, "limit": 2}}}))
+    monkeypatch.setattr(enh, "configure_rate_limiter", lambda **k: None)
+    monkeypatch.setattr(enh, "load_config_file", lambda *a, **k: object())
+    monkeypatch.setattr(enh, "resolve_llm_config", lambda *a, **k: object())
+    monkeypatch.setattr(enh, "build_phase_registry",
+                        lambda *a, **k: _StubRegistry())
+    monkeypatch.setattr(_llm_mod, "probe_registry_or_raise",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(_ce, "ContextEnhancer", _DummyEnhancer)
+
+    out = tmp_path / "enhanced2.json"
+    enh.enhance_dataset(dataset_path=str(dp), output_path=str(out),
+                        mode="single-shot", limit=1)
+    stamped = json.loads(out.read_text()).get("metadata", {}).get("not_analyzed")
+    # the second enhance's own drop (1 -> 1: none) merges with the
+    # upstream 7+2 — the upstream survives
+    assert stamped == {"diff_filter": 7, "limit": 2}, stamped
