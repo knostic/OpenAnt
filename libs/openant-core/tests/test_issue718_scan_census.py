@@ -797,3 +797,55 @@ def test_the_done_write_carries_the_census(tmp_path, monkeypatch):
     assert summary.get("phase") == "done"
     # THE merged census rides the done write: the inherited limit 3
     assert summary.get("not_analyzed", {}).get("limit") == 3, summary
+
+
+def test_the_initial_write_carries_the_census(tmp_path, monkeypatch):
+    """The 94f7cf2b write site (the INITIAL _summary.json write, before
+    any callback): a run killed before the first unit completes leaves
+    the initial write as the ONLY on-disk state — it must carry the
+    census (the r1-F4 shape: the operator reading a dead run's summary
+    sees the drop classes)."""
+    import pytest as _pytest
+    from core import analyzer as analyzer_mod
+    from utilities.llm_client import reset_warning_state
+
+    reset_warning_state()
+    units = [{"id": "f:a", "code": "x=1", "diff_selected": True},
+             {"id": "f:b", "code": "x=1", "diff_selected": True},
+             {"id": "f:c", "code": "x=1"}]
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(json.dumps({"units": units}))
+    run_dir = tmp_path / "out"
+
+    class _Boom(Exception):
+        pass
+
+    def fake_process_unit(binding, unit, i, json_corrector, app_context,
+                          max_tokens=None):
+        raise _Boom("the before-first-completion death")
+
+    monkeypatch.setattr(analyzer_mod, "_process_unit", fake_process_unit)
+    monkeypatch.setattr(analyzer_mod, "_analyze_fingerprint",
+                        lambda binding, ctx_sha=None:
+                        {"key_digest": "sha256:test"})
+    from utilities.llm import PhaseBinding
+
+    class _Adapter:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+    class _FakeRegistry:
+        def get(self, phase):
+            return PhaseBinding(phase=phase, adapter=_Adapter(),
+                                model="m", provider_name="anthropic")
+
+    with _pytest.raises(_Boom):
+        analyzer_mod.run_analysis(str(dataset_path), str(run_dir),
+                                  registry=_FakeRegistry(), workers=1)
+    reset_warning_state()
+    summary = json.loads(
+        (run_dir / "analyze_checkpoints" / "_summary.json").read_text())
+    assert summary.get("completed") == 0
+    # THE census: the diff_filter drop visible in the DEAD-run state
+    assert summary.get("not_analyzed", {}).get("diff_filter") == 1, summary
