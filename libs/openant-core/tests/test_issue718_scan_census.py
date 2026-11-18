@@ -689,3 +689,111 @@ def test_the_chained_enhance_keeps_the_upstream_stamp(tmp_path, monkeypatch):
     # inherited count stands). At the PRE-fix head this asserted shape
     # was {'limit': 2} — the upstream lost.
     assert stamped == {"diff_filter": 7, "limit": 4}, stamped
+
+
+def test_the_in_progress_write_carries_the_census(tmp_path, monkeypatch):
+    """The af07f9b3 write site (the in-progress _summary.json write): a
+    run that dies MID-LOOP (after the first callback) leaves the
+    in-progress summary as the on-disk state — it must carry the census
+    (the operator reading the partial run sees the drop classes)."""
+    import pytest as _pytest
+    from core import analyzer as analyzer_mod
+    from utilities.llm_client import reset_warning_state
+
+    reset_warning_state()
+    units = [{"id": "f:a", "code": "x=1", "diff_selected": True},
+             {"id": "f:b", "code": "x=1", "diff_selected": True},
+             {"id": "f:c", "code": "x=1"}]
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(json.dumps({"units": units}))
+    run_dir = tmp_path / "out"
+
+    class _Boom(Exception):
+        pass
+
+    _calls = {"n": 0}
+
+    def fake_process_unit(binding, unit, i, json_corrector, app_context,
+                          max_tokens=None):
+        _calls["n"] += 1
+        if _calls["n"] >= 2:
+            raise _Boom("the mid-loop death")
+        result = {"unit_id": unit["id"], "verdict": "SAFE", "finding": "safe"}
+        return {"index": i, "result": result, "route_key": unit["id"],
+                "code_for_route": "", "finding": "safe",
+                "elapsed": 0.01, "error": None, "worker": "w", "usage": {}}
+
+    monkeypatch.setattr(analyzer_mod, "_process_unit", fake_process_unit)
+    monkeypatch.setattr(analyzer_mod, "_analyze_fingerprint",
+                        lambda binding, ctx_sha=None:
+                        {"key_digest": "sha256:test"})
+    from utilities.llm import PhaseBinding
+
+    class _Adapter:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+    class _FakeRegistry:
+        def get(self, phase):
+            return PhaseBinding(phase=phase, adapter=_Adapter(),
+                                model="m", provider_name="anthropic")
+
+    with _pytest.raises(_Boom):
+        analyzer_mod.run_analysis(str(dataset_path), str(run_dir),
+                                  registry=_FakeRegistry(), workers=1)
+    reset_warning_state()
+    summary = json.loads(
+        (run_dir / "analyze_checkpoints" / "_summary.json").read_text())
+    assert summary.get("phase") == "in_progress"
+    # THE census: the diff_filter drop (3 units, 2 selected: 1 dropped) is
+    # visible in the MID-RUN state
+    assert summary.get("not_analyzed", {}).get("diff_filter") == 1, summary
+
+
+def test_the_done_write_carries_the_census(tmp_path, monkeypatch):
+    """The 9e9292de write site (the done write): the final _summary.json
+    carries phase=done AND the merged census together."""
+    from core import analyzer as analyzer_mod
+    from utilities.llm_client import reset_warning_state
+
+    reset_warning_state()
+    units = [{"id": "f:a", "code": "x=1", "diff_selected": True},
+             {"id": "f:b", "code": "x=1", "diff_selected": True}]
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(json.dumps({
+        "units": units,
+        "metadata": {"not_analyzed": {"limit": 3}}}))
+    run_dir = tmp_path / "out"
+
+    def fake_process_unit(binding, unit, i, json_corrector, app_context,
+                          max_tokens=None):
+        result = {"unit_id": unit["id"], "verdict": "SAFE", "finding": "safe"}
+        return {"index": i, "result": result, "route_key": unit["id"],
+                "code_for_route": "", "finding": "safe",
+                "elapsed": 0.01, "error": None, "worker": "w", "usage": {}}
+
+    monkeypatch.setattr(analyzer_mod, "_process_unit", fake_process_unit)
+    monkeypatch.setattr(analyzer_mod, "_analyze_fingerprint",
+                        lambda binding, ctx_sha=None:
+                        {"key_digest": "sha256:test"})
+    from utilities.llm import PhaseBinding
+
+    class _Adapter:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+    class _FakeRegistry:
+        def get(self, phase):
+            return PhaseBinding(phase=phase, adapter=_Adapter(),
+                                model="m", provider_name="anthropic")
+
+    analyzer_mod.run_analysis(str(dataset_path), str(run_dir),
+                              registry=_FakeRegistry(), workers=1)
+    reset_warning_state()
+    summary = json.loads(
+        (run_dir / "analyze_checkpoints" / "_summary.json").read_text())
+    assert summary.get("phase") == "done"
+    # THE merged census rides the done write: the inherited limit 3
+    assert summary.get("not_analyzed", {}).get("limit") == 3, summary
