@@ -43,6 +43,7 @@ from utilities.file_io import read_json, write_json
 from utilities.json_corrector import JSONCorrector
 from utilities.llm import DEFAULT_MAX_TOKENS
 from utilities.context_enhancer import _build_error_info, _summary_error_bucket
+from core.scan_census import build_not_analyzed_census
 from utilities.rate_limiter import (
     get_rate_limiter,
     is_budget_exhausted_error,
@@ -831,17 +832,34 @@ def run_analysis(
     dataset = read_json(dataset_path)
     units = dataset.get("units", [])
 
+    # #718: the not-analyzed census counters — initialized BEFORE the
+    # filter chain (set by whichever drop fires below; zero when the
+    # scan analyzed the full population; the first draft initialized
+    # them AFTER the chain and the zeros overwrote every count — the
+    # ordering caught by the battery's mixed-population witness)
+    _census_diff_filter = 0
+    _census_exploitable_filter = 0
+    _census_exploitable_unclassified = 0
+    _census_limit = 0
+
     # Diff filter: if upstream parse stamped diff_selected on units (PR-diff
     # mode), drop the unselected ones. Pre-diff datasets have no field and
     # are processed unchanged.
     if any("diff_selected" in u for u in units):
         _pre = len(units)
         units = [u for u in units if u.get("diff_selected")]
+        # #718: the drop is COUNTED for the census (a PR-diff scan's
+        # deliberate scope, visible on every artifact — never a silent
+        # subset that reads as "everything analyzed")
+        _census_diff_filter = _pre - len(units)
         print(f"[Analyze] Diff filter: {_pre} -> {len(units)} units", file=sys.stderr)
 
     # Optional: filter by enhancement security classification
     if exploitable_filter:
         original_count = len(units)
+        # #718: the pre-filter snapshot (the census's unclassified
+        # sub-count reads the population BEFORE the keep-set drop)
+        units_pre_filter = list(units)
         if exploitable_filter == "strict":
             keep = ("exploitable",)
         else:  # "all" — default when filtering is enabled
@@ -857,6 +875,17 @@ def run_analysis(
             if _unit_security_classification(u) is not None
             and _unit_security_classification(u) not in SENTINEL_CLASSIFICATIONS)
         units = [u for u in units if _unit_security_classification(u) in keep]
+        # #718: the census counts the class-informed drops AND the
+        # unclassified/sentinel shape (the "not analyzed, and why" core —
+        # a unit dropped because nothing classified it is a coverage gap,
+        # not an analytical narrowing). Counted AFTER the drop (the first
+        # draft counted before it — original_count - len(units) was
+        # always 0 — caught by the battery's mixed-population witness)
+        _census_exploitable_filter = original_count - len(units)
+        _census_exploitable_unclassified = sum(
+            1 for u in units_pre_filter
+            if _unit_security_classification(u) is None
+            or _unit_security_classification(u) in SENTINEL_CLASSIFICATIONS)
         # Loud guard: a filter that matches nothing because the dataset carries
         # NO classifications at all is almost always an un-enhanced / wrong-mode
         # input, not a genuine "0 exploitable units" result. Warn instead of
@@ -877,6 +906,7 @@ def run_analysis(
     if limit:
         # Priority-sort before truncating so a --limit run keeps the most
         # security-relevant units rather than the alphabetically-first ones.
+        _census_limit = len(units) - min(len(units), limit)
         units = _apply_limit(units, limit)
 
     total = len(units)
@@ -992,7 +1022,14 @@ def run_analysis(
         checkpoint.write_summary(total, _summary_completed, _summary_errors,
                                  _summary_error_breakdown, phase="in_progress",
                                  usage=_usage_dict(), incomplete=_summary_incomplete,
-                                 resume_delta=_resume_delta)
+                                 resume_delta=_resume_delta,
+                                 not_analyzed=build_not_analyzed_census(
+                                     diff_filter=_census_diff_filter,
+                                     exploitable_filter=_census_exploitable_filter,
+                                     exploitable_unclassified=_census_exploitable_unclassified,
+                                     limit=_census_limit,
+                                     error_breakdown=_summary_error_breakdown,
+                                     incomplete=_summary_incomplete) or None)
 
     # --- Stage 1: Detection ---
     results, code_by_route = _run_detection(
@@ -1107,7 +1144,14 @@ def run_analysis(
             checkpoint.write_summary(total, _summary_completed, _summary_errors,
                                      _summary_error_breakdown, phase="in_progress",
                                      usage=_usage_dict(), incomplete=_summary_incomplete,
-                                 resume_delta=_resume_delta)
+                                     resume_delta=_resume_delta,
+                                     not_analyzed=build_not_analyzed_census(
+                                         diff_filter=_census_diff_filter,
+                                         exploitable_filter=_census_exploitable_filter,
+                                         exploitable_unclassified=_census_exploitable_unclassified,
+                                         limit=_census_limit,
+                                         error_breakdown=_summary_error_breakdown,
+                                         incomplete=_summary_incomplete) or None)
 
             # Update checkpoint
             if checkpoint is not None:
@@ -1128,7 +1172,14 @@ def run_analysis(
     checkpoint.write_summary(total, _summary_completed, _summary_errors,
                              _summary_error_breakdown, phase="done",
                              usage=_usage_dict(), incomplete=_summary_incomplete,
-                             resume_delta=_resume_delta)
+                             resume_delta=_resume_delta,
+                             not_analyzed=build_not_analyzed_census(
+                                 diff_filter=_census_diff_filter,
+                                 exploitable_filter=_census_exploitable_filter,
+                                 exploitable_unclassified=_census_exploitable_unclassified,
+                                 limit=_census_limit,
+                                 error_breakdown=_summary_error_breakdown,
+                                 incomplete=_summary_incomplete) or None)
 
     tracking.log_usage("Stage 1", _phase_baseline)
 
@@ -1203,6 +1254,17 @@ def run_analysis(
         errors=counts["errors"],
     )
 
+    # #718: the not-analyzed census (present-only — a fully-analyzed
+    # scan carries NO key; each class names its reason and its count)
+    _not_analyzed = build_not_analyzed_census(
+        diff_filter=_census_diff_filter,
+        exploitable_filter=_census_exploitable_filter,
+        exploitable_unclassified=_census_exploitable_unclassified,
+        limit=_census_limit,
+        error_breakdown=_summary_error_breakdown,
+        incomplete=_summary_incomplete,
+    )
+
     return AnalyzeResult(
         results_path=results_path,
         metrics=metrics,
@@ -1210,4 +1272,7 @@ def run_analysis(
         # #802: the kept-set delta rides the result (the scan-level
         # consumer's field; present-only in to_dict).
         resume_delta=_resume_delta,
+        # #718: the census rides the result the same way (present-only
+        # in to_dict).
+        not_analyzed=_not_analyzed or None,
     )

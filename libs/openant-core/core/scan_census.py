@@ -1,0 +1,129 @@
+"""#718: the incomplete-scan census — ONE builder (the #644 shape).
+
+Every report surface (the step report, the envelope, the Go HTML/SARIF
+rows) must distinguish, with per-reason counts, three populations that
+collapse into one "success" reading when the counts are absent:
+
+1. verified findings (the verdict partition — already carried);
+2. unreachable units (an analytical result — already carried as
+   ``metadata.reachability_filter`` / ``pipeline_stats.reachable_units``);
+3. **not analyzed, and why** — THIS module's population: the units the
+   analyze phase dropped BEFORE analysis (the diff filter, the
+   exploitable filter, the ``--limit`` truncation), plus the per-reason
+   error breakdown (the #800 taxonomy buckets) and the #293
+   no-verdict count.
+
+"Not analyzed" must never silently read as "safe": every class is
+PRESENT-ONLY (a clean fully-analyzed scan emits NO key — the #602
+contract; a fabricated zero would break the byte-identity of clean runs
+and read as a claim about classes that never fired).
+
+The class vocabulary (the falsifier's own list — quota exhaustion, spend
+gate, classification failure, truncation, sentinel/filter drops):
+
+* ``diff_filter``          — units outside the PR-diff selection (an
+                             incremental scan's deliberate scope);
+* ``exploitable_filter``   — units whose security classification falls
+                             outside the ``--exploitable`` keep set,
+                             with the ``unclassified`` sub-count (the
+                             sentinel/unenhanced shape — the "not
+                             analyzed, and why" core; the rest of the
+                             class is a classification-informed drop);
+* ``limit``                — units truncated by ``--limit`` (the
+                             priority sort keeps the most
+                             security-relevant; the tail is dropped);
+* ``errors``               — the per-reason breakdown of units that
+                             ENTERED analysis and failed (the #800
+                             buckets: ``quota``, ``rate_limit``,
+                             ``context_overflow``, ``payload_too_large``,
+                             ``payment_required``, ``api``);
+* ``incomplete``           — the #293 no-verdict bucket (units the loop
+                             gave up on: neither completed nor errored).
+
+The status derivation is UNCHANGED (the #285/#742 channels: error_count
+and incomplete_count already degrade the step status; the census adds
+the REASON COUNTS the issue demands, never a new status rule).
+"""
+
+SENTINEL_UNCLASSIFIED = "unclassified"
+
+_CENSUS_CLASSES = ("diff_filter", "exploitable_filter", "limit",
+                   "errors", "incomplete")
+
+
+def build_not_analyzed_census(
+    diff_filter: int = 0,
+    exploitable_filter: int = 0,
+    exploitable_unclassified: int = 0,
+    limit: int = 0,
+    error_breakdown: dict | None = None,
+    incomplete: int = 0,
+) -> dict:
+    """Assemble the not-analyzed census, PRESENT-ONLY per class.
+
+    A clean fully-analyzed scan returns ``{}`` — no key, never a
+    fabricated zero (the #602 contract). Each counter is a non-int /
+    non-positive SKIPPED, never coerced (the #697 F3 guard class; bool
+    excluded — ``True`` is a flag, not a count). The ``errors`` class
+    carries the #800 breakdown VERBATIM (its own present-only shape:
+    an empty breakdown writes no ``errors`` key), and the
+    ``exploitable_filter`` class carries the ``unclassified`` sub-count
+    present-only (a filter whose every drop was classification-informed
+    writes no sub-key).
+    """
+    def _count(v):
+        if isinstance(v, bool) or not isinstance(v, int):
+            return 0
+        return v if v > 0 else 0
+
+    census = {}
+    if _count(diff_filter):
+        census["diff_filter"] = _count(diff_filter)
+    if _count(exploitable_filter):
+        cls = {"count": _count(exploitable_filter)}
+        if _count(exploitable_unclassified):
+            cls[SENTINEL_UNCLASSIFIED] = _count(exploitable_unclassified)
+        census["exploitable_filter"] = cls
+    if _count(limit):
+        census["limit"] = _count(limit)
+    breakdown = {k: v for k, v in (error_breakdown or {}).items()
+                 if isinstance(v, int) and not isinstance(v, bool) and v > 0}
+    if breakdown:
+        census["errors"] = dict(sorted(breakdown.items()))
+    if _count(incomplete):
+        census["incomplete"] = _count(incomplete)
+    return census
+
+
+def census_from_step_summary(summary: dict) -> dict:
+    """Read the census back from a step-report summary (the projection's
+    inverse): validates the shape, returns ``{}`` for absent/malformed
+    (the reader never trusts a hand-edited record — a non-dict reads as
+    nothing to disclose)."""
+    if not isinstance(summary, dict):
+        return {}
+    raw = summary.get("not_analyzed")
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for k in _CENSUS_CLASSES:
+        v = raw.get(k)
+        if k == "errors":
+            if isinstance(v, dict) and v:
+                out[k] = {kk: vv for kk, vv in v.items()
+                          if isinstance(vv, int) and not isinstance(vv, bool) and vv > 0}
+                if not out[k]:
+                    del out[k]
+        elif k == "exploitable_filter":
+            if isinstance(v, dict):
+                c = v.get("count")
+                if isinstance(c, int) and not isinstance(c, bool) and c > 0:
+                    cls = {"count": c}
+                    u = v.get(SENTINEL_UNCLASSIFIED)
+                    if isinstance(u, int) and not isinstance(u, bool) and u > 0:
+                        cls[SENTINEL_UNCLASSIFIED] = u
+                    out[k] = cls
+        else:
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+                out[k] = v
+    return out

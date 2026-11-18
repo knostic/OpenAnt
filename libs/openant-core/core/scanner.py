@@ -1366,7 +1366,13 @@ def scan_repository(
             backoff_seconds=backoff_seconds,
         )
 
-        ctx.summary = {
+        # #718: the not-analyzed census rides the step summary (the
+        # step report JSON is what the Go HTML rows and the SARIF
+        # invocations read; PRESENT-ONLY — a fully-analyzed scan's
+        # summary stays byte-identical, the #602 contract)
+        ctx.summary = {"not_analyzed": analyze_result.not_analyzed} \
+            if analyze_result.not_analyzed else {}
+        ctx.summary.update({
             "total_units": analyze_result.metrics.total,
             "analyzed": analyze_result.metrics.total - analyze_result.metrics.errors,
             # #285 (wave catch): the flat error_count the step-status
@@ -1382,7 +1388,7 @@ def scan_repository(
                 "safe": analyze_result.metrics.safe,
                 "errors": analyze_result.metrics.errors,
             },
-        }
+        })
         ctx.outputs = {"results_path": analyze_result.results_path}
 
     result.results_path = analyze_result.results_path
