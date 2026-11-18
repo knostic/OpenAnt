@@ -424,10 +424,12 @@ def test_the_enhance_side_drops_are_stamped_and_merged(tmp_path, monkeypatch):
     from core.scan_census import merge_census
     merged = merge_census(stamped, {})
     assert merged == {"diff_filter": 7, "limit": 1}, merged
-    # the merge sums when both sides drop
+    # the merge: diff_filter OWN-WHEN-NONZERO (the r2-F1 semantics — the
+    # analyzer's own count is authoritative when its filter fired), limit
+    # sums (the sides drop disjoint units)
     both = merge_census({"diff_filter": 7, "limit": 1},
                         {"diff_filter": 2, "limit": 3})
-    assert both == {"diff_filter": 9, "limit": 4}, both
+    assert both == {"diff_filter": 2, "limit": 4}, both
 
 
 def test_the_analyzer_merges_the_inherited_census(tmp_path, monkeypatch):
@@ -590,3 +592,29 @@ def test_the_standalone_analyze_step_report_carries_the_census(
     with open(str(tmp_path / "out" / "analyze.report.json")) as fh:
         sr = json.load(fh)
     assert sr["summary"]["not_analyzed"] == census, sr["summary"]
+
+
+def test_the_default_diff_path_never_double_counts(tmp_path, monkeypatch):
+    """F1 (the r2 catch): the DEFAULT incremental scan (enhance on, no
+    --limit) — the enhancer's diff filter is LOCAL-ONLY (the real
+    ContextEnhancer returns the dataset with ALL units intact so
+    cross-unit context lookup spans the full set), so the analyzer
+    re-runs its diff filter over the identical markers. The merge's
+    diff_filter class is OWN-WHEN-NONZERO: 7 stamped + 7 re-seen must
+    report 7, never 14 (a census that misstates coverage — the exact
+    class #718 exists to close)."""
+    from core.scan_census import merge_census
+    # the executed shape: the enhancer stamped 7; the analyzer's own
+    # filter re-counted the same 7 over the identical population
+    merged = merge_census({"diff_filter": 7}, {"diff_filter": 7})
+    assert merged == {"diff_filter": 7}, merged
+    # the limit-narrowed leg: the analyzer's own diff filter drops 0 —
+    # the inherited count carries through
+    merged = merge_census({"diff_filter": 7, "limit": 1}, {})
+    assert merged == {"diff_filter": 7, "limit": 1}, merged
+    # the analyzer-only leg (no enhance ran): its own count stands
+    merged = merge_census({}, {"diff_filter": 3})
+    assert merged == {"diff_filter": 3}, merged
+    # the limit class still SUMS (the sides drop disjoint units)
+    merged = merge_census({"limit": 1}, {"limit": 3})
+    assert merged == {"limit": 4}, merged

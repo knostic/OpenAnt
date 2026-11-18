@@ -39,6 +39,12 @@ gate, classification failure, truncation, sentinel/filter drops):
                              ``payment_required``, ``api``);
 * ``incomplete``           — the #293 no-verdict bucket (units the loop
                              gave up on: neither completed nor errored).
+                             NOTE: the ANALYZE phase hard-wires this to 0
+                             (the #293 adjudication — "inconclusive" is a
+                             completed verdict there, not a third state);
+                             the class is carried for the census's shared
+                             vocabulary and the hand-stamped/aggregate
+                             shapes, never fabricated by analyze.
 
 The status derivation is UNCHANGED (the #285/#742 channels: error_count
 and incomplete_count already degrade the step status; the census adds
@@ -148,12 +154,39 @@ def merge_census(inherited: dict, own: dict) -> dict:
     per-unit failures ride the enhance step's own accounting) — an
     inherited errors/incomplete block is IGNORED (never trusted from the
     dataset's metadata).
+
+    The diff_filter class is OWN-WHEN-NONZERO, never summed (the r2-F1
+    catch): the enhancer's diff filter is LOCAL-ONLY — the real
+    ContextEnhancer returns the dataset with ALL units intact (it
+    filters its working list so cross-unit context lookup spans the full
+    set) — so on the default incremental path (enhance on, no --limit)
+    the analyzer re-runs its diff filter over the IDENTICAL markers on
+    the IDENTICAL population and its own count already covers every drop
+    the enhancer counted. Summing double-counted (7 stamped + 7 re-seen
+    = 14 on a 10-unit dataset — a census that misstates coverage, the
+    exact class #718 exists to close). When the enhancer's --limit DID
+    narrow the written dataset, the analyzer's own diff filter drops 0
+    and the inherited count carries through — own-when-nonzero gives the
+    right answer in every configuration.
+
+    The limit class SUMS: the two sides genuinely drop disjoint units
+    (the enhancer truncates its output; the analyzer's --limit on the
+    narrowed set contributes only what fell outside it).
     """
     out = dict(own or {})
-    for k in ("diff_filter", "limit"):
-        v = (inherited or {}).get(k)
-        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
-            out[k] = out.get(k, 0) + v
+    _inh = inherited or {}
+    # diff_filter: the analyzer's own count is authoritative whenever its
+    # filter fired (the identical markers over the identical-or-narrowed
+    # population); the inherited count carries only when the analyzer's
+    # own filter saw nothing to drop
+    _inh_df = _inh.get("diff_filter")
+    if isinstance(_inh_df, int) and not isinstance(_inh_df, bool) and _inh_df > 0:
+        if not out.get("diff_filter"):
+            out["diff_filter"] = _inh_df
+    # limit: the sides drop disjoint units — sum
+    _inh_lim = _inh.get("limit")
+    if isinstance(_inh_lim, int) and not isinstance(_inh_lim, bool) and _inh_lim > 0:
+        out["limit"] = out.get("limit", 0) + _inh_lim
     inh_ef = (inherited or {}).get("exploitable_filter")
     if isinstance(inh_ef, dict):
         c = inh_ef.get("count")
