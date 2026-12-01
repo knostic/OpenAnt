@@ -849,3 +849,80 @@ def test_the_initial_write_carries_the_census(tmp_path, monkeypatch):
     assert summary.get("completed") == 0
     # THE census: the diff_filter drop visible in the DEAD-run state
     assert summary.get("not_analyzed", {}).get("diff_filter") == 1, summary
+
+
+def test_the_retry_loop_write_carries_the_census(tmp_path, monkeypatch):
+    """The r7-F1 catch (the push-gate's own standard, applied to the
+    fourth write site): the retry-loop's in-progress write — the one
+    that fires when a transient-error unit is retried. A death INSIDE the
+    retry loop (e.g. a rate-limit backoff in effect) leaves this write as
+    the operator's only on-disk state — it must carry the census."""
+    import pytest as _pytest
+    from core import analyzer as analyzer_mod
+    from utilities.llm_client import reset_warning_state
+
+    reset_warning_state()
+    units = [{"id": "f:a", "code": "x=1", "diff_selected": True},
+             {"id": "f:b", "code": "x=1", "diff_selected": True},
+             {"id": "f:c", "code": "x=1"}]
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(json.dumps({"units": units}))
+    run_dir = tmp_path / "out"
+
+    class _Boom(Exception):
+        pass
+
+    _main_calls = {"n": 0}
+
+    # the retry loop re-calls ONLY the errored unit — the THIRD
+    # _process_unit call is by construction the retry call (the main
+    # pass completed its 2 units; the retry pass re-calls unit 1). The
+    # raise on call 3 kills the run INSIDE the retry loop, after the
+    # retry's own write_summary has fired.
+    def process_unit_with_retry_death(binding, unit, i, json_corrector,
+                                      app_context, max_tokens=None):
+        _main_calls["n"] += 1
+        if _main_calls["n"] >= 3:
+            raise _Boom("the in-retry-loop death")
+        result = {"unit_id": unit["id"],
+                  "verdict": "ERROR" if _main_calls["n"] == 1 else "SAFE",
+                  "finding": "error" if _main_calls["n"] == 1 else "safe"}
+        if _main_calls["n"] == 1:
+            result["error"] = "Error: connection reset"
+            result["error_info"] = {"type": "connection"}
+        return {"index": i, "result": result, "route_key": unit["id"],
+                "code_for_route": "", "finding": result["finding"],
+                "elapsed": 0.01, "error": None, "worker": "w", "usage": {}}
+
+    monkeypatch.setattr(analyzer_mod, "_process_unit", process_unit_with_retry_death)
+    monkeypatch.setattr(analyzer_mod, "_analyze_fingerprint",
+                        lambda binding, ctx_sha=None:
+                        {"key_digest": "sha256:test"})
+    # the connection error arms the GLOBAL rate limiter and the retry
+    # pass sleeps on it (the hang the first draft hit) — neutralize the
+    # wait so the retry fires immediately
+    from utilities.rate_limiter import get_rate_limiter
+    get_rate_limiter().reset()
+    monkeypatch.setattr(get_rate_limiter(), "wait_if_needed", lambda: None)
+    from utilities.llm import PhaseBinding
+
+    class _Adapter:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+    class _FakeRegistry:
+        def get(self, phase):
+            return PhaseBinding(phase=phase, adapter=_Adapter(),
+                                model="m", provider_name="anthropic")
+
+    with _pytest.raises(_Boom):
+        analyzer_mod.run_analysis(str(dataset_path), str(run_dir),
+                                  registry=_FakeRegistry(), workers=1)
+    get_rate_limiter().reset()
+    reset_warning_state()
+    summary = json.loads(
+        (run_dir / "analyze_checkpoints" / "_summary.json").read_text())
+    assert summary.get("phase") == "in_progress"
+    # THE census: the diff_filter drop visible in the died-in-retry state
+    assert summary.get("not_analyzed", {}).get("diff_filter") == 1, summary
