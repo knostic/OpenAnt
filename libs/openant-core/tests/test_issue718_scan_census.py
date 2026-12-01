@@ -853,10 +853,12 @@ def test_the_initial_write_carries_the_census(tmp_path, monkeypatch):
 
 def test_the_retry_loop_write_carries_the_census(tmp_path, monkeypatch):
     """The r7-F1 catch (the push-gate's own standard, applied to the
-    fourth write site): the retry-loop's in-progress write — the one
-    that fires when a transient-error unit is retried. A death INSIDE the
-    retry loop (e.g. a rate-limit backoff in effect) leaves this write as
-    the operator's only on-disk state — it must carry the census."""
+    FOURTH write site): the retry-loop's in-progress write — the one
+    that fires after each SUCCESSFUL retry. The discriminating death
+    shape: unit a's retry SUCCEEDS (the retry write fires — the census
+    must be on disk), then unit b's retry DIES (the on-disk state is
+    unit a's retry write). With the write muted, the operator reading
+    the died-in-retry state sees no drop classes."""
     import pytest as _pytest
     from core import analyzer as analyzer_mod
     from utilities.llm_client import reset_warning_state
@@ -872,24 +874,25 @@ def test_the_retry_loop_write_carries_the_census(tmp_path, monkeypatch):
     class _Boom(Exception):
         pass
 
-    _main_calls = {"n": 0}
+    _calls = {"n": 0}
 
-    # the retry loop re-calls ONLY the errored unit — the THIRD
-    # _process_unit call is by construction the retry call (the main
-    # pass completed its 2 units; the retry pass re-calls unit 1). The
-    # raise on call 3 kills the run INSIDE the retry loop, after the
-    # retry's own write_summary has fired.
     def process_unit_with_retry_death(binding, unit, i, json_corrector,
                                       app_context, max_tokens=None):
-        _main_calls["n"] += 1
-        if _main_calls["n"] >= 3:
-            raise _Boom("the in-retry-loop death")
-        result = {"unit_id": unit["id"],
-                  "verdict": "ERROR" if _main_calls["n"] == 1 else "SAFE",
-                  "finding": "error" if _main_calls["n"] == 1 else "safe"}
-        if _main_calls["n"] == 1:
-            result["error"] = "Error: connection reset"
-            result["error_info"] = {"type": "connection"}
+        _calls["n"] += 1
+        # calls 1-2: the main pass — BOTH units error transiently
+        # (retryable); call 3: unit a's retry SUCCEEDS (the retry write
+        # fires); call 4: unit b's retry DIES (the on-disk state is the
+        # retry write from call 3)
+        if _calls["n"] <= 2:
+            result = {"unit_id": unit["id"], "verdict": "ERROR",
+                      "finding": "error",
+                      "error": "Error: connection reset",
+                      "error_info": {"type": "connection"}}
+        else:
+            if _calls["n"] == 4:
+                raise _Boom("the in-retry-loop death")
+            result = {"unit_id": unit["id"], "verdict": "SAFE",
+                      "finding": "safe"}
         return {"index": i, "result": result, "route_key": unit["id"],
                 "code_for_route": "", "finding": result["finding"],
                 "elapsed": 0.01, "error": None, "worker": "w", "usage": {}}
@@ -898,7 +901,7 @@ def test_the_retry_loop_write_carries_the_census(tmp_path, monkeypatch):
     monkeypatch.setattr(analyzer_mod, "_analyze_fingerprint",
                         lambda binding, ctx_sha=None:
                         {"key_digest": "sha256:test"})
-    # the connection error arms the GLOBAL rate limiter and the retry
+    # the connection errors arm the GLOBAL rate limiter and the retry
     # pass sleeps on it (the hang the first draft hit) — neutralize the
     # wait so the retry fires immediately
     from utilities.rate_limiter import get_rate_limiter
@@ -925,4 +928,6 @@ def test_the_retry_loop_write_carries_the_census(tmp_path, monkeypatch):
         (run_dir / "analyze_checkpoints" / "_summary.json").read_text())
     assert summary.get("phase") == "in_progress"
     # THE census: the diff_filter drop visible in the died-in-retry state
+    # (the LAST write is unit a's SUCCESSFUL retry write)
     assert summary.get("not_analyzed", {}).get("diff_filter") == 1, summary
+
