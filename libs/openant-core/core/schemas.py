@@ -192,6 +192,13 @@ class AnalyzeResult:
     # to_dict: None (nothing dropped, or a fresh run) writes no key — the
     # delta is a WARNING-shaped surface, not a per-run field.
     resume_delta: dict | None = None
+    # #718: the not-analyzed census (the incomplete-scan contract) —
+    # PRESENT-ONLY: None (a fully-analyzed scan) writes no key, the same
+    # contract as resume_delta. The classes: diff_filter /
+    # exploitable_filter (with the unclassified sub-count) / limit /
+    # errors (the #800 per-reason breakdown) / incomplete (the #293
+    # no-verdict bucket).
+    not_analyzed: dict | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -201,6 +208,8 @@ class AnalyzeResult:
         }
         if self.resume_delta:
             d["resume_delta"] = self.resume_delta
+        if self.not_analyzed:
+            d["not_analyzed"] = self.not_analyzed
         return d
 
 

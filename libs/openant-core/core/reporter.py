@@ -19,6 +19,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from core.scan_census import census_from_step_summary
 from core.schemas import ReportResult
 from core.language_registry import fence_for_path
 from core.verdict_taxonomy import (DISCLOSURE_ELIGIBLE, coerce_cwe_id,
@@ -1052,6 +1053,14 @@ def build_pipeline_output(
                 _err = _v.get("errors") if isinstance(_v, dict) else None
             if isinstance(_err, int) and not isinstance(_err, bool):
                 _stage1_stats["stage1_errors"] = _err
+            # #718: the not-analyzed census (the incomplete-scan contract)
+            # — the step report's own shape (present-only; validated by the
+            # reader, never trusted raw), threaded so the envelope's
+            # pipeline_stats carries the per-reason counts every downstream
+            # surface (the Go HTML/SARIF, the CSV, the human summary) reads
+            _census = census_from_step_summary(_ss)
+            if _census:
+                _stage1_stats["not_analyzed"] = _census
 
     if step_reports:
         for sr in step_reports:

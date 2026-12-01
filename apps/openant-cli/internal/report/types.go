@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/knostic/open-ant-cli/internal/remoteurl"
 	"html/template"
+	"sort"
 	"strings"
 
 	"github.com/microcosm-cc/bluemonday"
@@ -348,6 +349,16 @@ type StepReport struct {
 	// by the Python projection (the row's own convention) — Go joins in
 	// order and sorts nothing.
 	ExcludedDirectories []string `json:"excluded_directories,omitempty"`
+	// #718: the not-analyzed census — the per-reason counts of the units
+	// the analyze phase did NOT analyze (the diff/exploitable/limit drops,
+	// the per-reason error breakdown, the no-verdict bucket). Threaded
+	// PRESENT-ONLY by the Python projection; a fully-analyzed scan's row
+	// stays byte-identical. The map shape carries the census's own
+	// classes: the flat counts (diff_filter/limit/incomplete), the
+	// exploitable_filter {count, unclassified} object, and the errors
+	// breakdown — rendered as the reason line, never summed into a
+	// verdict.
+	NotAnalyzed map[string]any `json:"not_analyzed,omitempty"`
 }
 
 // StatusColor returns a Tailwind text color class based on step status.
@@ -418,7 +429,63 @@ func (s StepReport) DiagnosticDetails() string {
 	if len(s.ExcludedDirectories) > 0 {
 		parts = append(parts, "excluded dirs: "+strings.Join(s.ExcludedDirectories, ", "))
 	}
+	// #718: the not-analyzed census — the reason counts render on the row
+	// (a skipped-units scan must never read identical to a fully-analyzed
+	// one on ANY surface)
+	if d := s.NotAnalyzedDetails(); d != "" {
+		parts = append(parts, d)
+	}
 	return strings.Join(parts, " · ")
+}
+
+// NotAnalyzedDetails composes the census line: "not analyzed: diff_filter
+// 3 · exploitable_filter 5 (2 unclassified) · limit 2 · errors: quota 4,
+// rate_limit 1 · incomplete 2". The classes render in the census's own
+// order; the map[string]any shape carries flat ints, the
+// exploitable_filter {count, unclassified} object, and the errors
+// breakdown — every non-conforming value is skipped (a hostile row never
+// fabricates a count). Deterministic: the errors breakdown renders
+// SORTED (the projection's own convention — Go joins, sorts nothing
+// except this one map whose Python-side order is not guaranteed).
+func (s StepReport) NotAnalyzedDetails() string {
+	if len(s.NotAnalyzed) == 0 {
+		return ""
+	}
+	var parts []string
+	if v, ok := s.NotAnalyzed["diff_filter"].(float64); ok && v > 0 {
+		parts = append(parts, fmt.Sprintf("diff_filter %d", int(v)))
+	}
+	if cls, ok := s.NotAnalyzed["exploitable_filter"].(map[string]any); ok {
+		if c, ok := cls["count"].(float64); ok && c > 0 {
+			detail := fmt.Sprintf("exploitable_filter %d", int(c))
+			if u, ok := cls["unclassified"].(float64); ok && u > 0 {
+				detail += fmt.Sprintf(" (%d unclassified)", int(u))
+			}
+			parts = append(parts, detail)
+		}
+	}
+	if v, ok := s.NotAnalyzed["limit"].(float64); ok && v > 0 {
+		parts = append(parts, fmt.Sprintf("limit %d", int(v)))
+	}
+	if errs, ok := s.NotAnalyzed["errors"].(map[string]any); ok && len(errs) > 0 {
+		keys := make([]string, 0, len(errs))
+		for k, v := range errs {
+			if c, ok := v.(float64); ok && c > 0 {
+				keys = append(keys, fmt.Sprintf("%s %d", k, int(c)))
+			}
+		}
+		if len(keys) > 0 {
+			sort.Strings(keys)
+			parts = append(parts, "errors: "+strings.Join(keys, ", "))
+		}
+	}
+	if v, ok := s.NotAnalyzed["incomplete"].(float64); ok && v > 0 {
+		parts = append(parts, fmt.Sprintf("incomplete %d", int(v)))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "not analyzed: " + strings.Join(parts, " · ")
 }
 
 // Category holds a verdict category description for the legend table.
