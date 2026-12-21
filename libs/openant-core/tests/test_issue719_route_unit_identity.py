@@ -372,6 +372,12 @@ def test_the_challenger_join_finds_old_form_ground_truth(monkeypatch):
     _Challenger(PhaseBinding(phase="analyze", adapter=_A(),
                              model="m", provider_name="anthropic")).challenge_results(
         results, gt, {results[0]["route_key"]: "// body"})
+    # the FP assertions (the r6 catch: the r5 commit's edit dropped them
+    # while adding the FN drive - the FP endpoint pass-through was
+    # unpinned at that head; the mutant removing it survived)
+    assert fired and fired[0][0] == "FP", fired
+    assert fired[0][1] == results[0]["route_key"]
+    assert fired[0][2] == "GET:/identity/group/:id", fired[0]
     # the FN twin (the r5 catch: the FN call's endpoint pass-through is
     # the exact sibling — unpinned by the FP-only drive)
     results_fn = [
