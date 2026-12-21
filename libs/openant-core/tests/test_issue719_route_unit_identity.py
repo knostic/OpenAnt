@@ -520,3 +520,81 @@ def test_the_correction_preserves_route_info(tmp_path, monkeypatch):
         "broken (the drive fully controls the corrector seams; a silent "
         "skip here would let the r3-F2 bug ship green — the r5 catch)")
     assert corrected[0].get("expected") == "VULNERABLE", corrected[0]
+
+
+def test_the_harness_calls_the_rekey_helper(tmp_path, monkeypatch):
+    """r8-F1 (the carry-forward): the production call site — a spy on
+    challenge_results asserts the identity key IS present in the ground
+    truth it receives (deleting the helper call at experiment.py's
+    run_experiment leaves the battery green otherwise)."""
+    import experiment as exp
+
+    route = {"method": "GET", "path": "/identity/group/id"}
+    dataset = {"units": [{
+        "id": "mfa-config.js:configure",
+        "route": route,
+        "code": {"primary_code": "// mfa body"},
+    }]}
+    gt = {"categories": {"true_positives": {"routes": []},
+                         "true_negatives": {"routes": [
+                             {"route_key": "GET:/identity/group/id"}]}}}
+
+    class _Config:
+        name = "stub"
+
+    class _Registry:
+        config_name = "stub"
+
+        def get(self, phase):
+            from utilities.llm import PhaseBinding
+
+            class _A:
+                name = "anthropic"
+                supports_tools = True
+                pricing = {}
+
+            return PhaseBinding(phase=phase, adapter=_A(),
+                                model="m", provider_name="anthropic")
+
+    def fake_analyze(binding, unit, **kw):
+        # VULNERABLE against a TN ground truth = an FP -> the challenger
+        # gate opens (FP > 0)
+        return {"route_key": "mfa-config.js:configure",
+                "route_info": route,
+                "verdict": "VULNERABLE", "finding": "sql_injection",
+                "reasoning": "x", "elapsed_seconds": 0.0,
+                "code_length": 10, "vulnerabilities": [{"type": "sqli"}]}
+
+    seen = {}
+
+    class _SpyChallenger:
+        def __init__(self, binding):
+            pass
+
+        def challenge_results(self, results, gt_map, code_by_route):
+            seen["gt_keys"] = list(gt_map.keys())
+            return {"summary": {}, "false_positives": [], "false_negatives": []}
+
+    monkeypatch.setattr(exp, "load_config_file", lambda *a, **k: {})
+    monkeypatch.setattr(exp, "resolve_llm_config", lambda *a, **k: _Config())
+    monkeypatch.setattr(exp, "build_phase_registry", lambda *a, **k: _Registry())
+    monkeypatch.setattr(exp, "probe_registry_or_raise", lambda *a, **k: None)
+    monkeypatch.setattr(exp, "load_dataset", lambda *a, **k: dataset)
+    monkeypatch.setattr(exp, "load_ground_truth", lambda *a, **k: gt)
+    monkeypatch.setattr(exp, "analyze_unit", fake_analyze)
+    monkeypatch.setattr(exp, "write_json", lambda *a, **k: None)
+    # the harness imported the name at module load — patch the name in
+    # experiment's own namespace (the lazy-import lesson)
+    monkeypatch.setattr(exp, "GroundTruthChallenger", _SpyChallenger, raising=True)
+
+    monkeypatch.setattr("sys.argv",
+                       ["experiment.py", "--dataset", "dvna",
+                        "--output", str(tmp_path / "exp.json")])
+    try:
+        exp.main()
+    except Exception:
+        pass
+    # the helper's work is visible in the gt the challenger received:
+    # the identity key present beside the old display form
+    assert seen.get("gt_keys"), "the challenger never received the ground truth"
+    assert "mfa-config.js:configure" in seen["gt_keys"], seen["gt_keys"]
