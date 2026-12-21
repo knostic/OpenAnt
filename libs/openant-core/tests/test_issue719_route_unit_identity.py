@@ -17,7 +17,6 @@ prompt, only the joins.
 import sys
 from pathlib import Path
 
-import pytest
 
 _CORE_ROOT = Path(__file__).resolve().parents[1]
 if str(_CORE_ROOT) not in sys.path:
@@ -370,15 +369,39 @@ def test_the_challenger_join_finds_old_form_ground_truth(monkeypatch):
         supports_tools = True
         pricing = {}
 
-    ch = _Challenger(PhaseBinding(phase="analyze", adapter=_A(),
-                                  model="m", provider_name="anthropic"))
-    ch.challenge_results(results, gt, {results[0]["route_key"]: "// body"})
-    assert fired, "the challenger never fired — the route-unit FP silently dropped from arbitration"
-    assert fired[0][1] == results[0]["route_key"]
-    # the PROMPT's endpoint is the DISPLAY form — the r3-F3 fix; the
-    # r4-B1 catch: without this assertion the endpoint pass-through
-    # ships unpinned (the mutant removing it survives the battery)
-    assert fired[0][2] == "GET:/identity/group/:id", fired[0]
+    _Challenger(PhaseBinding(phase="analyze", adapter=_A(),
+                             model="m", provider_name="anthropic")).challenge_results(
+        results, gt, {results[0]["route_key"]: "// body"})
+    # the FN twin (the r5 catch: the FN call's endpoint pass-through is
+    # the exact sibling — unpinned by the FP-only drive)
+    results_fn = [
+        {"route_key": "mfa-config.js:express(GET:/identity/group/:id:3:0)",
+         "route_info": {"method": "GET", "path": "/identity/group/:id"},
+         "verdict": "SAFE", "reasoning": "x"},
+    ]
+    gt_fn = {"GET:/identity/group/:id": {"vulnerable": True, "type": "IDOR"}}
+    for r in results_fn:
+        ri = r.get("route_info")
+        disp = f"{ri.get('method', 'GET')}:{ri.get('path', '/unknown')}"
+        if disp in gt_fn:
+            gt_fn[r.get("route_key")] = gt_fn[disp]
+
+    class _ChallengerFN(_Challenger):
+        def challenge_false_negative(self, route_key, code, vuln_type,
+                                    desc=None, endpoint=None):
+            fired.append(("FN", route_key, endpoint))
+
+            class _R:
+                arbitration_verdict = "MODEL_CORRECT"
+
+            _R.route_key = route_key
+            return _R()
+
+    ch2 = _ChallengerFN(PhaseBinding(phase="analyze", adapter=_A(),
+                                    model="m", provider_name="anthropic"))
+    ch2.challenge_results(results_fn, gt_fn, {results_fn[0]["route_key"]: "// body"})
+    assert fired and fired[-1][0] == "FN", fired
+    assert fired[-1][2] == "GET:/identity/group/:id", fired[-1]
 
 
 def test_the_challenger_prompt_carries_the_display_form():
@@ -492,6 +515,8 @@ def test_the_correction_preserves_route_info(tmp_path, monkeypatch):
             break
     assert rows, "no results rows in the persisted payload"
     corrected = [r for r in rows if r.get("correction_status") == "success"]
-    if not corrected:
-        pytest.skip("the correction did not trigger in this drive")
+    assert corrected, (
+        "the correction did not trigger in this drive — the harness is "
+        "broken (the drive fully controls the corrector seams; a silent "
+        "skip here would let the r3-F2 bug ship green — the r5 catch)")
     assert corrected[0].get("expected") == "VULNERABLE", corrected[0]
