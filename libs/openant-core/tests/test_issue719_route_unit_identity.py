@@ -760,3 +760,29 @@ def test_the_correction_prompt_binds_the_display_form(tmp_path, monkeypatch):
     assert captured, "the correction never invoked the prompt generator"
     # the context line names the ROUTE (the display form), never the identity
     assert "Route: GET:/identity/group/id" in captured[0], captured[0][-300:]
+
+
+def test_the_html_function_cell_reads_the_first_colon_split(tmp_path):
+    """m32: the HTML renderer's function cell on the REAL multi-colon
+    route id — the last-colon revert read '0)'. Driven through the real
+    generate_html_report."""
+    from report.html_report import generate_html_report
+
+    real = "mfa-config.js:express(GET:/identity/group/:id:3:0)"
+    experiment = {"results": [{
+        "unit_id": real, "route_key": real,
+        "verdict": "VULNERABLE", "finding": "sql_injection",
+        "reasoning": "x", "vulnerabilities": [{"type": "sqli"}],
+    }]}
+    out = tmp_path / "out"
+    out.mkdir()
+    html_path = out / "r.html"
+    generate_html_report(experiment, {"units": []}, "",
+                        str(html_path))
+    html = html_path.read_text()
+    # the function CELL carries the full express(...) string (the title
+    # attribute legitimately carries the raw unit id — which ends in
+    # '0)'; the cell itself must not)
+    cell = ('<td title="mfa-config.js:express(GET:/identity/group/:id:3:0)">'
+            'express(GET:/identity/group/:id:3:0)</td>')
+    assert cell in html, "the function cell does not carry the full split"
