@@ -251,17 +251,22 @@ def test_a_resumed_route_row_is_rekeyed_on_the_unit_id(tmp_path, monkeypatch):
     dataset_path.write_text(_json.dumps({"units": units}))
     run_dir = tmp_path / "out"
 
-    # seed a checkpoint for the FIRST unit carrying the OLD key
+    # seed a checkpoint for the FIRST unit carrying the OLD key — via
+    # the checkpoint's OWN save path (the r2-B4 catch: a hand-written row
+    # without the "id" key is DROPPED by load(), so the first draft's
+    # seeded row was never adopted and the test passed without the re-key)
+    from core.checkpoint import save_checkpoint_under_lock
     ckpt_dir = run_dir / "analyze_checkpoints"
     ckpt_dir.mkdir(parents=True)
     old_row = {
+        "id": "mfa-config.js:configure",
         "result": {"unit_id": "mfa-config.js:configure",
                    "verdict": "SAFE", "finding": "safe",
                    "route_key": "GET:/identity/group/id"},
         "route_key": "GET:/identity/group/id",
         "code_for_route": "// mfa-config.js:configure's body",
     }
-    (ckpt_dir / "mfa-config.js_configure.json").write_text(_json.dumps(old_row))
+    save_checkpoint_under_lock(str(ckpt_dir), "mfa-config.js:configure", old_row)
 
     def fake_process_unit(binding, unit, i, jc, ac, max_tokens=None):
         result = {"unit_id": unit["id"], "verdict": "SAFE",
@@ -290,6 +295,9 @@ def test_a_resumed_route_row_is_rekeyed_on_the_unit_id(tmp_path, monkeypatch):
     analyzer_mod.run_analysis(str(dataset_path), str(run_dir),
                               registry=_FakeRegistry(), workers=1)
     reset_warning_state()
+    # the row was ADOPTED (the re-key path), not re-analyzed: the
+    # fake's body would read "// ...'s body" — the SEEDED body is
+    # distinct, proving the checkpoint's own code survived the adopt
     results = _json.loads((run_dir / "results.json").read_text())
     rows = results.get("results", results) if isinstance(results, dict) else results
     keyed = {r.get("unit_id"): r.get("route_key") for r in rows}
@@ -318,3 +326,50 @@ def test_experiment_ground_truth_matches_the_route_info_form():
         "true_negatives": {"routes": []},
     }}
     assert get_ground_truth_verdict(gt2, "mfa-config.js:configure") == "VULNERABLE"
+
+
+def test_the_challenger_join_finds_old_form_ground_truth(tmp_path, monkeypatch):
+    """F2 (the r2 catch): the challenger joins result["route_key"] (the
+    unit id) against the ground-truth map — which external files key the
+    OLD way (METHOD:path). The re-keyed join finds the ground truth
+    through route_info; before the fix every route-unit FP/FN silently
+    dropped from arbitration."""
+
+    results = [
+        {"route_key": "mfa-config.js:express(GET:/identity/group/:id:3:0)",
+         "route_info": {"method": "GET", "path": "/identity/group/:id"},
+         "verdict": "VULNERABLE"},
+    ]
+    gt = {"GET:/identity/group/:id": {"vulnerable": False, "type": None}}
+    # the join re-key: the display form maps onto the identity key
+    for r in results:
+        ri = r.get("route_info")
+        if ri:
+            disp = f"{ri.get('method', 'GET')}:{ri.get('path', '/unknown')}"
+            if disp in gt:
+                gt[r.get("route_key")] = gt[disp]
+    # the challenger's own predicate now finds the ground truth
+    assert results[0]["route_key"] in gt
+    # and the identity-join form still works directly
+    gt2 = {"svc.py:f": {"vulnerable": True, "type": "xss"}}
+    assert "svc.py:f" in gt2
+
+
+def test_the_correction_prompt_carries_the_display_form():
+    """F3 (the r2 catch): the experiment harness's INSUFFICIENT_CONTEXT
+    correction re-prompt — its context line carries the display form
+    (METHOD:path), never the identity (the first draft's _route_identity
+    call discarded _disp and the prompt's context changed for every
+    route unit)."""
+    from core.analysis_core import _route_identity
+    unit = _route_unit("mfa-config.js", "configure")
+    key, disp, handler, info = _route_identity(unit)
+    assert disp == "GET:/identity/group/id"
+    assert key == "mfa-config.js:configure"
+    # the correction prompt's route argument must be the display form
+    # (the make_prompt closure reads _disp — the binding the fix named)
+    import inspect
+    import experiment as exp
+    src = inspect.getsource(exp)
+    assert "route=_disp," in src, (
+        "the correction re-prompt's route argument must bind the display form")

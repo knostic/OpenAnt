@@ -31,6 +31,7 @@ from datetime import datetime
 
 from dotenv import load_dotenv
 from core.verdict_taxonomy import fold_legacy_finding, FINDING_VERDICT_ORDER, ERROR_VERDICT
+from core.analysis_core import split_unit_id
 from utilities.file_io import normalize_results, read_json
 from utilities.llm import (
     build_phase_registry,
@@ -54,7 +55,6 @@ def load_json(path: str) -> dict:
 def extract_file(unit_id: str) -> str:
     """Extract file path from unit ID (#719: the FIRST colon — the
     unit_generator's contract; the function part may carry colons)."""
-    from core.analysis_core import split_unit_id
     return split_unit_id(unit_id)[0]
 
 
@@ -175,6 +175,10 @@ def prepare_findings_summary(experiment: dict, dataset: dict) -> list:
 
         findings.append({
             'file': extract_file(route_key),
+            # #719 (the r2-D5 catch): the function column follows the
+            # first-colon contract (the last-colon split read '0)' on the
+            # real route-unit id)
+            'function': split_unit_id(route_key)[1] if ':' in route_key else route_key,
             'unit_id': route_key,
             # Fall back to raw ``verdict`` when ``finding`` is absent (see
             # verdict-count site below); keeps finding-less vulns actionable.
@@ -422,7 +426,7 @@ def generate_html_report(
         <tr>
             <td><span class="verdict-badge" style="background-color: {f['color']}">{html.escape(f['verdict'])}</span></td>
             <td><code>{html.escape(f['file'])}</code></td>
-            <td title="{html.escape(f['unit_id'])}">{html.escape(f['unit_id'].split(':')[-1] if ':' in f['unit_id'] else f['unit_id'])}</td>
+            <td title="{html.escape(f['unit_id'])}">{html.escape(f['function'])}</td>
             <td>{f['attack_vector'] or '-'}</td>
             <td class="truncate">{f['justification']}</td>
         </tr>

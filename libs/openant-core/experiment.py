@@ -440,10 +440,14 @@ def run_experiment(
 
                 # Create a prompt generator function for the corrector
                 def make_prompt(expanded_code, expanded_files):
+                    # #719 (the r2-F3 catch): the display form — the
+                    # pre-fix prompt bytes (the first draft's
+                    # _route_identity call discarded _disp here and the
+                    # correction prompt's context line read the identity)
                     return get_analysis_prompt(
                         code=expanded_code,
                         language=language,
-                        route=route_key,
+                        route=_disp,
                         files_included=expanded_files
                     )
 
@@ -697,6 +701,21 @@ def run_experiment(
                     "vulnerable": False,
                     "type": None
                 }
+
+        # #719 (the r2-F2 catch): the challenger joins result["route_key"]
+        # (now the unit id) against the ground-truth map — which external
+        # files key the OLD way (METHOD:path). Re-key the join: every
+        # route unit's row carries route_info (the display form); the
+        # challenger must find its ground truth through it (before this
+        # the join missed and every route-unit FP/FN silently dropped
+        # from arbitration).
+        for r in results:
+            ri = r.get("route_info")
+            if not ri:
+                continue
+            disp = f"{ri.get('method', 'GET')}:{ri.get('path', '/unknown')}"
+            if disp in gt_for_challenger:
+                gt_for_challenger[r.get("route_key")] = gt_for_challenger[disp]
 
         # Run the challenger
         challenger = GroundTruthChallenger(analyze_binding)
