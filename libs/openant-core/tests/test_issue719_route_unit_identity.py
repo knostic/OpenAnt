@@ -142,3 +142,64 @@ def test_the_end_to_end_stage2_gets_each_files_own_code(tmp_path, monkeypatch):
                     "oidc-config.js:configure": "oidc-config.js:configure"}, keys
     # the prompt's route context line was the DISPLAY form (unchanged)
     reset_warning_state()
+
+
+def test_the_prompt_context_line_carries_the_display_form(monkeypatch):
+    """The prompt's route context line: for a route unit the DISPLAY form
+    (METHOD:path) — the pre-fix prompt bytes, unchanged. The mutant that
+    reads the identity instead (file:function) changes the model's
+    context for every route unit (the m20 class)."""
+    from core import analysis_core
+    captured = {}
+
+    def fake_simple_text(binding, prompt, system=None, max_tokens=None):
+        captured["prompt"] = prompt
+        return '{"finding": "safe", "verdict": "SAFE"}'
+
+    monkeypatch.setattr(analysis_core, "simple_text", fake_simple_text)
+    from utilities.llm import PhaseBinding
+
+    class _Adapter:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+    binding = PhaseBinding(phase="analyze", adapter=_Adapter(),
+                           model="m", provider_name="anthropic")
+    analysis_core.analyze_unit(binding, _route_unit("mfa-config.js", "configure"))
+    # the context line names the ROUTE (the display form), not the
+    # file:function identity
+    assert "Route: GET:/identity/group/id" in captured["prompt"], captured["prompt"][-300:]
+
+
+def test_the_context_reviewer_receives_the_display_form(monkeypatch):
+    """The context reviewer's route argument: the DISPLAY form (the route
+    the reviewer searches files for), never the identity (the m21 class
+    — a reviewer keyed on file:function would search for the wrong
+    thing)."""
+    from core import analysis_core
+
+    class _Reviewer:
+        def __init__(self):
+            self.seen = None
+
+        def enhance_context(self, code, route, handler, files_included):
+            self.seen = route
+            return code, list(files_included)
+
+    reviewer = _Reviewer()
+    monkeypatch.setattr(analysis_core, "simple_text",
+                        lambda binding, prompt, system=None, max_tokens=None:
+                        '{"finding": "safe", "verdict": "SAFE"}')
+    from utilities.llm import PhaseBinding
+
+    class _Adapter:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+    binding = PhaseBinding(phase="analyze", adapter=_Adapter(),
+                           model="m", provider_name="anthropic")
+    analysis_core.analyze_unit(binding, _route_unit("mfa-config.js", "configure"),
+                               use_multifile=True, context_reviewer=reviewer)
+    assert reviewer.seen == "GET:/identity/group/id", reviewer.seen
