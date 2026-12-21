@@ -470,7 +470,12 @@ def run_experiment(
                     print(f"      Correction failed: {correction_status}")
 
                 # Preserve route_key and other metadata from original result
+                # (#719 r3-F2: route_info too — the REAL corrector returns
+                # a FRESH parse_response dict, so without this the ground
+                # truth's route_info fallback (and the challenger's join)
+                # miss for every corrected route unit)
                 corrected_result["route_key"] = result.get("route_key")
+                corrected_result["route_info"] = result.get("route_info")
                 corrected_result["code_length"] = result.get("code_length")
                 corrected_result["has_deps_inlined"] = result.get("has_deps_inlined")
                 result = corrected_result

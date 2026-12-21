@@ -385,6 +385,12 @@ def generate_html_report(
         # Collect finding data
         findings_data.append({
             'file': file_path,
+            # #719 (the r3-F1 catch): the template reads f['function'] —
+            # this builder (the report's OWN findings_data, not the
+            # prepare_findings_summary one the D5 fix first edited) must
+            # carry it too, or every report with a finding crashes
+            # KeyError 'function'
+            'function': split_unit_id(route_key)[1] if ':' in route_key else route_key,
             'unit_id': route_key,
             'verdict': verdict,
             'priority': get_verdict_priority(verdict),

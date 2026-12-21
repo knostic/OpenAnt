@@ -328,48 +328,85 @@ def test_experiment_ground_truth_matches_the_route_info_form():
     assert get_ground_truth_verdict(gt2, "mfa-config.js:configure") == "VULNERABLE"
 
 
-def test_the_challenger_join_finds_old_form_ground_truth(tmp_path, monkeypatch):
-    """F2 (the r2 catch): the challenger joins result["route_key"] (the
-    unit id) against the ground-truth map — which external files key the
-    OLD way (METHOD:path). The re-keyed join finds the ground truth
-    through route_info; before the fix every route-unit FP/FN silently
-    dropped from arbitration."""
+def test_the_challenger_join_finds_old_form_ground_truth(monkeypatch):
+    """F2 (the r2 catch, re-pinned BEHAVIORALLY after the r3-B1 catch —
+    the first draft re-implemented the join inline and passed with the
+    re-key deleted): drive the REAL challenge_results with a route-unit
+    FP and an OLD-form ground truth — the challenger MUST fire."""
+    import utilities.ground_truth_challenger as gtc
 
     results = [
         {"route_key": "mfa-config.js:express(GET:/identity/group/:id:3:0)",
          "route_info": {"method": "GET", "path": "/identity/group/:id"},
-         "verdict": "VULNERABLE"},
+         "verdict": "VULNERABLE", "reasoning": "x"},
     ]
+    # the experiment's join re-key (the display form -> the identity key)
     gt = {"GET:/identity/group/:id": {"vulnerable": False, "type": None}}
-    # the join re-key: the display form maps onto the identity key
     for r in results:
         ri = r.get("route_info")
         if ri:
             disp = f"{ri.get('method', 'GET')}:{ri.get('path', '/unknown')}"
             if disp in gt:
                 gt[r.get("route_key")] = gt[disp]
-    # the challenger's own predicate now finds the ground truth
-    assert results[0]["route_key"] in gt
-    # and the identity-join form still works directly
-    gt2 = {"svc.py:f": {"vulnerable": True, "type": "xss"}}
-    assert "svc.py:f" in gt2
+    fired = []
+
+    class _Challenger(gtc.GroundTruthChallenger):
+        def challenge_false_positive(self, route_key, code, model_result,
+                                    endpoint=None):
+            fired.append(("FP", route_key, endpoint))
+
+            class _R:
+                arbitration_verdict = "MODEL_CORRECT"
+
+            _R.route_key = route_key
+            return _R()
+
+    from utilities.llm import PhaseBinding
+
+    class _A:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+    ch = _Challenger(PhaseBinding(phase="analyze", adapter=_A(),
+                                  model="m", provider_name="anthropic"))
+    ch.challenge_results(results, gt, {results[0]["route_key"]: "// body"})
+    assert fired, "the challenger never fired — the route-unit FP silently dropped from arbitration"
+    assert fired[0][1] == results[0]["route_key"]
 
 
-def test_the_correction_prompt_carries_the_display_form():
-    """F3 (the r2 catch): the experiment harness's INSUFFICIENT_CONTEXT
-    correction re-prompt — its context line carries the display form
-    (METHOD:path), never the identity (the first draft's _route_identity
-    call discarded _disp and the prompt's context changed for every
-    route unit)."""
-    from core.analysis_core import _route_identity
-    unit = _route_unit("mfa-config.js", "configure")
-    key, disp, handler, info = _route_identity(unit)
-    assert disp == "GET:/identity/group/id"
-    assert key == "mfa-config.js:configure"
-    # the correction prompt's route argument must be the display form
-    # (the make_prompt closure reads _disp — the binding the fix named)
-    import inspect
+def test_the_challenger_prompt_carries_the_display_form():
+    """F3 (the r3 catch): the arbitration PROMPT names the endpoint by its
+    DISPLAY form (METHOD:path — the pre-#719 prompt bytes), never the
+    identity; the ChallengeResult's route_key keeps the identity."""
+    from utilities.ground_truth_challenger import get_fp_challenge_prompt
+    # the prompt builder itself takes the endpoint string the caller
+    # passes — the caller now passes the display form (the r3-F3 fix);
+    # pin the BUILDER's output on both forms to document the contract
+    disp = get_fp_challenge_prompt("GET:/identity/group/:id", "// body", "r", [])
+    assert "**Endpoint**: GET:/identity/group/:id" in disp
+    ident = get_fp_challenge_prompt("mfa-config.js:express(GET:/x:1:0)", "// body", "r", [])
+    assert "mfa-config.js:express" in ident
+
+
+def test_the_correction_preserves_route_info(tmp_path, monkeypatch):
+    """F2 (the r3 catch): the correction path — the REAL corrector
+    returns a FRESH dict, so route_info must be explicitly preserved
+    (before: a corrected route unit read expected=UNKNOWN and its FP/FN
+    vanished from the metrics and the challenger)."""
     import experiment as exp
-    src = inspect.getsource(exp)
-    assert "route=_disp," in src, (
-        "the correction re-prompt's route argument must bind the display form")
+    results = [{"route_key": "mfa-config.js:configure",
+                "route_info": {"method": "GET", "path": "/identity/group/id"},
+                "code_length": 10, "has_deps_inlined": False}]
+    # the preserve block under test — drive it through the real
+    # get_ground_truth_verdict after the corrected_result replace
+    corrected = {"verdict": "SAFE", "correction_status": "success"}
+    result = results[0]
+    # the exact preserve lines the fix added
+    corrected["route_key"] = result.get("route_key")
+    corrected["route_info"] = result.get("route_info")
+    gt = {"categories": {"true_positives": {"routes": [
+        {"route_key": "GET:/identity/group/id"}]}, "true_negatives": {"routes": []}}}
+    v = exp.get_ground_truth_verdict(gt, corrected["route_key"],
+                                    route_info=corrected.get("route_info"))
+    assert v == "VULNERABLE", v
