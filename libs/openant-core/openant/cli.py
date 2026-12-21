@@ -1373,7 +1373,8 @@ def cmd_report_data(args):
                 # actionable all agree, matching the metrics fold); the row's
                 # stored values keep the legacy verdict for provenance.
                 verdict = fold_legacy_finding(verdict)
-                file_path = route_key.rsplit(":", 1)[0] if ":" in route_key else route_key
+                from core.analysis_core import split_unit_id
+                file_path, _fn = split_unit_id(route_key)
                 unit = units_by_id.get(route_key, {})
                 verification = result.get("verification") or {}
 
@@ -1402,7 +1403,7 @@ def cmd_report_data(args):
                 elif verdict_priority.get(verdict, 3) < verdict_priority.get(file_verdicts[file_path], 3):
                     file_verdicts[file_path] = verdict
 
-                func_name = route_key.split(":")[-1] if ":" in route_key else route_key
+                func_name = split_unit_id(route_key)[1]
 
                 # Dynamic test result for this finding
                 dt_result = dt_by_route_key.get(route_key)

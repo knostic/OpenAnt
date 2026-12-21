@@ -238,7 +238,8 @@ def load_ground_truth(name: str) -> dict:
     return read_json(path)
 
 
-def get_ground_truth_verdict(ground_truth: dict, route_key: str) -> str:
+def get_ground_truth_verdict(ground_truth: dict, route_key: str,
+                             route_info: dict | None = None) -> str:
     """
     Get the expected verdict for a route from ground truth.
 
@@ -251,13 +252,22 @@ def get_ground_truth_verdict(ground_truth: dict, route_key: str) -> str:
     # Check true_positives (vulnerable routes)
     true_positives = categories.get("true_positives", {}).get("routes", [])
     for route in true_positives:
+        # #719: the result's identity is the unit id; external ground
+        # truth files may key routes the OLD way (METHOD:path) — the
+        # route_info display form matches those
         if route.get("route_key") == route_key:
+            return "VULNERABLE"
+        if route_info and route.get("route_key") == \
+                f"{route_info.get('method', 'GET')}:{route_info.get('path', '/unknown')}":
             return "VULNERABLE"
 
     # Check true_negatives (safe routes)
     true_negatives = categories.get("true_negatives", {}).get("routes", [])
     for route in true_negatives:
         if route.get("route_key") == route_key:
+            return "SAFE"
+        if route_info and route.get("route_key") == \
+                f"{route_info.get('method', 'GET')}:{route_info.get('path', '/unknown')}":
             return "SAFE"
 
     return "UNKNOWN"
@@ -394,11 +404,11 @@ def run_experiment(
 
             # Track code for this route (for challenger)
             code_field = unit.get("code", {})
-            route = unit.get("route") or {}
-            if route:
-                route_key = f"{route.get('method', 'GET')}:{route.get('path', '/unknown')}"
-            else:
-                route_key = unit.get("id", "unknown")
+            # #719: the identity is the unit id (the shared helper — the
+            # real analyze_unit keys its result rows on the SAME identity;
+            # the old METHOD:path form collided across files)
+            from core.analysis_core import _route_identity
+            route_key, _disp, _handler, _info = _route_identity(unit)
             if isinstance(code_field, dict):
                 code_by_route[route_key] = code_field.get("primary_code", "")
             else:
@@ -421,14 +431,9 @@ def run_experiment(
                 original_code = code_field.get("primary_code", "") if isinstance(code_field, dict) else code_field
                 files_included = code_field.get("primary_origin", {}).get("files_included", []) if isinstance(code_field, dict) else []
 
-                # Get route info for prompt generation
-                route = unit.get("route") or {}
-                if route:
-                    route_key = f"{route.get('method', 'GET')}:{route.get('path', '/unknown')}"
-                    # (the handler name was never consumed here)
-                else:
-                    route_key = unit.get("id", "unknown")
-                    pass
+                # Get route info (#719: the shared identity helper)
+                from core.analysis_core import _route_identity
+                route_key, _disp, _handler, _info = _route_identity(unit)
 
                 # Language defaults to "code" for generic code block formatting
                 language = "code"
@@ -469,7 +474,9 @@ def run_experiment(
             results.append(result)
 
             # Get ground truth
-            expected = get_ground_truth_verdict(ground_truth, result["route_key"])
+            expected = get_ground_truth_verdict(
+                ground_truth, result["route_key"],
+                route_info=result.get("route_info"))
             actual = result.get("verdict", "ERROR")
 
             result["expected"] = expected

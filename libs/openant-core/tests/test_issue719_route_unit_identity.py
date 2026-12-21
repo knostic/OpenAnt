@@ -203,3 +203,118 @@ def test_the_context_reviewer_receives_the_display_form(monkeypatch):
     analysis_core.analyze_unit(binding, _route_unit("mfa-config.js", "configure"),
                                use_multifile=True, context_reviewer=reviewer)
     assert reviewer.seen == "GET:/identity/group/id", reviewer.seen
+
+
+def test_the_real_route_id_shape_splits_on_the_first_colon():
+    """B3/D2 (the r1 catch): the REAL JS route unit id is
+    ``file:express(GET:/path:id:3:0)`` — the FUNCTION part carries
+    colons. The last-colon splits the display consumers used read
+    file='file:express(GET:/path:id:3' / function='0)'. The shared
+    split_unit_id helper follows the unit_generator's first-colon
+    contract."""
+    from core.analysis_core import split_unit_id
+    real = "mfa-config.js:express(GET:/identity/group/:id:3:0)"
+    f, fn = split_unit_id(real)
+    assert f == "mfa-config.js", f
+    assert fn == "express(GET:/identity/group/:id:3:0)", fn
+    # a colon-less id reads as both parts
+    assert split_unit_id("plain") == ("plain", "plain")
+
+
+def test_the_display_consumers_split_the_real_shape():
+    """D2: the CSV/HTML extract_file and the CLI's file/function reads
+    now follow the contract on the real shape."""
+    from report.csv_export import extract_file as csv_f
+    from report.html_report import extract_file as html_f
+    real = "mfa-config.js:express(GET:/identity/group/:id:3:0)"
+    assert csv_f(real) == "mfa-config.js", csv_f(real)
+    assert html_f(real) == "mfa-config.js", html_f(real)
+
+
+def test_a_resumed_route_row_is_rekeyed_on_the_unit_id(tmp_path, monkeypatch):
+    """D4 (the r1 review's $0 migration): a pre-fix checkpoint row
+    carries the old METHOD:path route_key — the adopt path re-keys it on
+    the unit id (the old collision bug closed for resumed rows too,
+    without a re-analysis)."""
+    import json as _json
+    from core import analyzer as analyzer_mod
+    from utilities.llm_client import reset_warning_state
+
+    reset_warning_state()
+    units = [
+        _route_unit("mfa-config.js", "configure"),
+        _route_unit("oidc-config.js", "configure"),
+    ]
+    for u in units:
+        u["code"] = {"primary_code": f"// {u['id']}'s body"}
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(_json.dumps({"units": units}))
+    run_dir = tmp_path / "out"
+
+    # seed a checkpoint for the FIRST unit carrying the OLD key
+    ckpt_dir = run_dir / "analyze_checkpoints"
+    ckpt_dir.mkdir(parents=True)
+    old_row = {
+        "result": {"unit_id": "mfa-config.js:configure",
+                   "verdict": "SAFE", "finding": "safe",
+                   "route_key": "GET:/identity/group/id"},
+        "route_key": "GET:/identity/group/id",
+        "code_for_route": "// mfa-config.js:configure's body",
+    }
+    (ckpt_dir / "mfa-config.js_configure.json").write_text(_json.dumps(old_row))
+
+    def fake_process_unit(binding, unit, i, jc, ac, max_tokens=None):
+        result = {"unit_id": unit["id"], "verdict": "SAFE",
+                  "finding": "safe", "route_key": unit["id"]}
+        return {"index": i, "result": result, "route_key": unit["id"],
+                "code_for_route": unit["code"]["primary_code"],
+                "finding": "safe", "elapsed": 0.01, "error": None,
+                "worker": "w", "usage": {}}
+
+    monkeypatch.setattr(analyzer_mod, "_process_unit", fake_process_unit)
+    monkeypatch.setattr(analyzer_mod, "_analyze_fingerprint",
+                        lambda binding, ctx_sha=None:
+                        {"key_digest": "sha256:test"})
+    from utilities.llm import PhaseBinding
+
+    class _Adapter:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+    class _FakeRegistry:
+        def get(self, phase):
+            return PhaseBinding(phase=phase, adapter=_Adapter(),
+                                model="m", provider_name="anthropic")
+
+    analyzer_mod.run_analysis(str(dataset_path), str(run_dir),
+                              registry=_FakeRegistry(), workers=1)
+    reset_warning_state()
+    results = _json.loads((run_dir / "results.json").read_text())
+    rows = results.get("results", results) if isinstance(results, dict) else results
+    keyed = {r.get("unit_id"): r.get("route_key") for r in rows}
+    # the resumed row carries the NEW identity (not the old collision form)
+    assert keyed.get("mfa-config.js:configure") == "mfa-config.js:configure", keyed
+
+
+def test_experiment_ground_truth_matches_the_route_info_form():
+    """F1 (the r1 catch): the experiment harness's ground-truth match —
+    external ground-truth files key routes the OLD way (METHOD:path);
+    the route_info fallback finds them for route units (before the fix
+    every route unit read expected=UNKNOWN)."""
+    from experiment import get_ground_truth_verdict
+    gt = {"categories": {
+        "true_positives": {"routes": [{"route_key": "GET:/identity/group/id"}]},
+        "true_negatives": {"routes": []},
+    }}
+    # the identity doesn't match; the route_info display form does
+    v = get_ground_truth_verdict(gt, "mfa-config.js:configure",
+                                 route_info={"method": "GET",
+                                             "path": "/identity/group/id"})
+    assert v == "VULNERABLE", v
+    # the identity form still matches directly
+    gt2 = {"categories": {
+        "true_positives": {"routes": [{"route_key": "mfa-config.js:configure"}]},
+        "true_negatives": {"routes": []},
+    }}
+    assert get_ground_truth_verdict(gt2, "mfa-config.js:configure") == "VULNERABLE"

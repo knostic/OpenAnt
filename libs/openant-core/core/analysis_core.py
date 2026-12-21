@@ -344,6 +344,24 @@ def parse_response(response: str) -> dict:
     }
 
 
+def split_unit_id(unit_id: str) -> tuple[str, str]:
+    """#719: split a unit identity into ``(file, function)`` on the FIRST
+    colon — the unit_generator's documented contract (the file path
+    carries no colon; the FUNCTION part may: the real JS route unit id
+    is ``mfa-config.js:express(GET:/identity/group/:id:3:0)``).
+
+    The last-colon splits (``rsplit(':', 1)``) the display consumers
+    used break on that shape — the file column read
+    ``mfa-config.js:express(GET:/identity/group/:id:3`` and the function
+    ``0)``. Pre-#719 the route branch's ``METHOD:path`` key masked this
+    (the garbage read ``GET`` / ``/path`` instead); the identity fix
+    exposes the real ids, so the split must follow the contract.
+    """
+    if ":" in unit_id:
+        return unit_id.split(":", 1)[0], unit_id.split(":", 1)[1]
+    return unit_id, unit_id
+
+
 def _route_identity(unit: dict) -> tuple[str, str, str, dict | None]:
     """#719: a route unit's IDENTITY is its unit id (``file:function``) —
     the HTTP route is display metadata.
