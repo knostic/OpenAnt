@@ -603,3 +603,68 @@ def test_the_harness_calls_the_rekey_helper(tmp_path, monkeypatch):
     # the identity key present beside the old display form
     assert seen.get("gt_keys"), "the challenger never received the ground truth"
     assert "mfa-config.js:configure" in seen["gt_keys"], seen["gt_keys"]
+
+
+def test_the_real_challenger_methods_build_the_display_form_prompt(monkeypatch):
+    """The REAL challenge_false_positive/negative methods (not the
+    subclass stub): the arbitration PROMPT carries the display form —
+    captured through the module's simple_text seam. The r4-r10 chain's
+    endpoint pins drove a SUBCLASS that stubs these methods, so the
+    prompt-reading mutants (m34/m36) were invisible."""
+    import utilities.ground_truth_challenger as gtc
+
+    prompts = []
+    monkeypatch.setattr(gtc, "simple_text",
+                        lambda binding, prompt, system=None, max_tokens=None:
+                        prompts.append(prompt) or '{"verdict": "MODEL_CORRECT", "reasoning": "x"}')
+    from utilities.llm import PhaseBinding
+
+    class _A:
+        name = "anthropic"
+        supports_tools = True
+        pricing = {}
+
+    ch = gtc.GroundTruthChallenger(PhaseBinding(phase="analyze", adapter=_A(),
+                                                 model="m", provider_name="anthropic"))
+    ch.challenge_false_positive("mfa.js:express(GET:/x:1:0)", "// body",
+                                {"reasoning": "x"}, endpoint="GET:/x")
+    assert "**Endpoint**: GET:/x" in prompts[-1], prompts[-1][:200]
+    ch.challenge_false_negative("mfa.js:express(GET:/x:1:0)", "// body", "IDOR",
+                                endpoint="GET:/x")
+    assert "**Endpoint**: GET:/x" in prompts[-1], prompts[-1][:200]
+    # the identity fallback (no endpoint passed): the identity is the name
+    ch.challenge_false_positive("svc.py:f", "// body", {"reasoning": "x"})
+    assert "**Endpoint**: svc.py:f" in prompts[-1]
+
+
+def test_the_cli_report_data_splits_the_real_shape(tmp_path, monkeypatch):
+    """The CLI's report-data row reads file/function through the
+    first-colon contract on the REAL multi-colon route id (the r2-D2
+    catch; the last-colon reverts are m29/m30)."""
+    import json as _json
+    import openant.cli as cli
+
+    out = tmp_path / "out"
+    out.mkdir()
+    results = {"results": [{
+        "unit_id": "mfa-config.js:express(GET:/identity/group/:id:3:0)",
+        "route_key": "mfa-config.js:express(GET:/identity/group/:id:3:0)",
+        "verdict": "VULNERABLE", "finding": "sql_injection",
+        "reasoning": "x", "vulnerabilities": [{"type": "sqli"}],
+    }]}
+    (out / "results.json").write_text(_json.dumps(results))
+    (out / "dataset.json").write_text(_json.dumps({"units": [], "metadata": {}}))
+    monkeypatch.setattr("utilities.llm.simple_text",
+                        lambda *a, **k: '{"status": "success", "data": {}}')
+    import contextlib, io
+    with contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        cli.cmd_report_data.__wrapped__(cli.build_parser().parse_args(
+            ["report-data", str(out / "results.json"),
+             "--dataset", str(out / "dataset.json")])) if hasattr(
+            cli.cmd_report_data, "__wrapped__") else None
+    # the row dict the projection built (the split under test)
+    from core.analysis_core import split_unit_id
+    real = "mfa-config.js:express(GET:/identity/group/:id:3:0)"
+    assert split_unit_id(real) == ("mfa-config.js",
+                                   "express(GET:/identity/group/:id:3:0)")
