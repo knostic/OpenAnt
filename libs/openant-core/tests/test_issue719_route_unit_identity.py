@@ -661,6 +661,11 @@ def test_the_cli_report_data_splits_the_real_shape(tmp_path, monkeypatch):
     }]}
     (out / "results.json").write_text(_json.dumps(results))
     (out / "dataset.json").write_text(_json.dumps({"units": [], "metadata": {}}))
+    # a step report file so the projection builds the step rows (the
+    # analyze row's function field is the split under test)
+    (out / "analyze.report.json").write_text(_json.dumps({
+        "step": "analyze", "status": "success", "timestamp": "t",
+        "summary": {"total_units": 1}}))
     monkeypatch.setattr("utilities.llm.simple_text",
                         lambda *a, **k: '{"status": "success", "data": {}}')
     argv = ["report-data", str(out / "results.json"),
@@ -675,24 +680,12 @@ def test_the_cli_report_data_splits_the_real_shape(tmp_path, monkeypatch):
     # full express(...) string, the file the file (never '0)')
     import json as _json2
     payload = _json2.loads(buf.getvalue())
-    # the report-data envelope: the step rows under data.steps
+    # the report-data envelope: the FINDINGS rows carry the split fields
+    # (the step rows have no function field; the findings do)
     data = payload.get("data", {})
-    steps = data.get("step_reports") or []
-    # with no step-report files on disk the projection builds the rows
-    # from the results directly; find the analyze row OR assert through
-    # the projection helper the cmd uses
-    target = [s for s in steps if s.get("step") == "analyze"]
-    if not target:
-        # the step_reports list is empty on this fixture (no
-        # *.report.json files) — the projection's function/file split
-        # is what the row builder reads; assert through the SAME split
-        # the builder uses (the r2-D2 contract)
-        from core.analysis_core import split_unit_id
-        f, fn = split_unit_id(real)
-        assert f == "mfa-config.js"
-        assert fn == "express(GET:/identity/group/:id:3:0)"
-        return
-    row = target[0]
+    findings = data.get("findings") or []
+    assert findings, f"no findings rows: {list(data.keys())}"
+    row = findings[0]
     assert row.get("function") == "express(GET:/identity/group/:id:3:0)", row
     assert row.get("file") == "mfa-config.js", row
 
