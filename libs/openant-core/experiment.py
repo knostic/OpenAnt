@@ -238,6 +238,27 @@ def load_ground_truth(name: str) -> dict:
     return read_json(path)
 
 
+def rekey_ground_truth_for_challenger(results: list, gt_map: dict) -> None:
+    """#719: re-key the challenger's ground-truth join onto the identity.
+
+    The challenger joins ``result["route_key"]`` — the unit id since
+    #719 — against a ground-truth map external files key the OLD way
+    (``METHOD:path``). Every route unit's row carries ``route_info``
+    (the display form); this maps each display-form entry onto the
+    row's identity key so the challenger finds its ground truth.
+    Before this the join missed and every route-unit FP/FN silently
+    dropped from arbitration. IN-PLACE on ``gt_map`` (the map is
+    built fresh each run).
+    """
+    for r in results:
+        ri = r.get("route_info")
+        if not ri:
+            continue
+        disp = f"{ri.get('method', 'GET')}:{ri.get('path', '/unknown')}"
+        if disp in gt_map:
+            gt_map[r.get("route_key")] = gt_map[disp]
+
+
 def get_ground_truth_verdict(ground_truth: dict, route_key: str,
                              route_info: dict | None = None) -> str:
     """
@@ -709,18 +730,11 @@ def run_experiment(
 
         # #719 (the r2-F2 catch): the challenger joins result["route_key"]
         # (now the unit id) against the ground-truth map — which external
-        # files key the OLD way (METHOD:path). Re-key the join: every
-        # route unit's row carries route_info (the display form); the
-        # challenger must find its ground truth through it (before this
-        # the join missed and every route-unit FP/FN silently dropped
-        # from arbitration).
-        for r in results:
-            ri = r.get("route_info")
-            if not ri:
-                continue
-            disp = f"{ri.get('method', 'GET')}:{ri.get('path', '/unknown')}"
-            if disp in gt_for_challenger:
-                gt_for_challenger[r.get("route_key")] = gt_for_challenger[disp]
+        # files key the OLD way (METHOD:path). The named helper re-keys
+        # the join (the r7 catch: the inline loop was pinned by nothing —
+        # deleting it left the battery green; the helper is the single
+        # source both the harness and the test drive).
+        rekey_ground_truth_for_challenger(results, gt_for_challenger)
 
         # Run the challenger
         challenger = GroundTruthChallenger(analyze_binding)

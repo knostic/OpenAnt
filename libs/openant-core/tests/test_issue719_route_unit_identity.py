@@ -335,20 +335,18 @@ def test_the_challenger_join_finds_old_form_ground_truth(monkeypatch):
     re-key deleted): drive the REAL challenge_results with a route-unit
     FP and an OLD-form ground truth — the challenger MUST fire."""
     import utilities.ground_truth_challenger as gtc
+    import experiment as exp
 
     results = [
         {"route_key": "mfa-config.js:express(GET:/identity/group/:id:3:0)",
          "route_info": {"method": "GET", "path": "/identity/group/:id"},
          "verdict": "VULNERABLE", "reasoning": "x"},
     ]
-    # the experiment's join re-key (the display form -> the identity key)
+    # the REAL harness helper does the join (the r7 catch: the inline
+    # re-implementation left the production re-key unpinned — deleting
+    # it kept the battery green)
     gt = {"GET:/identity/group/:id": {"vulnerable": False, "type": None}}
-    for r in results:
-        ri = r.get("route_info")
-        if ri:
-            disp = f"{ri.get('method', 'GET')}:{ri.get('path', '/unknown')}"
-            if disp in gt:
-                gt[r.get("route_key")] = gt[disp]
+    exp.rekey_ground_truth_for_challenger(results, gt)
     fired = []
 
     class _Challenger(gtc.GroundTruthChallenger):
@@ -386,11 +384,7 @@ def test_the_challenger_join_finds_old_form_ground_truth(monkeypatch):
          "verdict": "SAFE", "reasoning": "x"},
     ]
     gt_fn = {"GET:/identity/group/:id": {"vulnerable": True, "type": "IDOR"}}
-    for r in results_fn:
-        ri = r.get("route_info")
-        disp = f"{ri.get('method', 'GET')}:{ri.get('path', '/unknown')}"
-        if disp in gt_fn:
-            gt_fn[r.get("route_key")] = gt_fn[disp]
+    exp.rekey_ground_truth_for_challenger(results_fn, gt_fn)
 
     class _ChallengerFN(_Challenger):
         def challenge_false_negative(self, route_key, code, vuln_type,
