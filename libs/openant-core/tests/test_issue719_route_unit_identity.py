@@ -573,7 +573,15 @@ def test_the_harness_calls_the_rekey_helper(tmp_path, monkeypatch):
 
         def challenge_results(self, results, gt_map, code_by_route):
             seen["gt_keys"] = list(gt_map.keys())
-            return {"summary": {}, "false_positives": [], "false_negatives": []}
+            # the challenger's return contract (the r9 hygiene catch: an
+            # empty summary crashed print_challenge_report and the
+            # blanket except hid it)
+            return {"summary": {k: 0 for k in (
+                       "total_fp_challenged", "fp_model_correct",
+                       "fp_ground_truth_correct", "fp_uncertain",
+                       "total_fn_challenged", "fn_ground_truth_correct",
+                       "fn_model_correct", "fn_uncertain")},
+                    "false_positives": [], "false_negatives": []}
 
     monkeypatch.setattr(exp, "load_config_file", lambda *a, **k: {})
     monkeypatch.setattr(exp, "resolve_llm_config", lambda *a, **k: _Config())
@@ -590,10 +598,7 @@ def test_the_harness_calls_the_rekey_helper(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.argv",
                        ["experiment.py", "--dataset", "dvna",
                         "--output", str(tmp_path / "exp.json")])
-    try:
-        exp.main()
-    except Exception:
-        pass
+    exp.main()  # no swallow: a pre-challenger crash must fail loudly
     # the helper's work is visible in the gt the challenger received:
     # the identity key present beside the old display form
     assert seen.get("gt_keys"), "the challenger never received the ground truth"
