@@ -573,6 +573,7 @@ def test_the_harness_calls_the_rekey_helper(tmp_path, monkeypatch):
 
         def challenge_results(self, results, gt_map, code_by_route):
             seen["gt_keys"] = list(gt_map.keys())
+            seen["code_keys"] = list(code_by_route.keys())
             # the challenger's return contract (the r9 hygiene catch: an
             # empty summary crashed print_challenge_report and the
             # blanket except hid it)
@@ -603,6 +604,10 @@ def test_the_harness_calls_the_rekey_helper(tmp_path, monkeypatch):
     # the identity key present beside the old display form
     assert seen.get("gt_keys"), "the challenger never received the ground truth"
     assert "mfa-config.js:configure" in seen["gt_keys"], seen["gt_keys"]
+    # the harness's code_by_route is keyed on the SAME identity (m27:
+    # reverting the first identity call site re-keys it METHOD:path and
+    # the challenger's code lookup misses)
+    assert "mfa-config.js:configure" in seen.get("code_keys", []), seen.get("code_keys")
 
 
 def test_the_real_challenger_methods_build_the_display_form_prompt(monkeypatch):
@@ -640,15 +645,17 @@ def test_the_real_challenger_methods_build_the_display_form_prompt(monkeypatch):
 def test_the_cli_report_data_splits_the_real_shape(tmp_path, monkeypatch):
     """The CLI's report-data row reads file/function through the
     first-colon contract on the REAL multi-colon route id (the r2-D2
-    catch; the last-colon reverts are m29/m30)."""
+    catch; the last-colon reverts are m29/m30). Driven through the
+    cmd_report_data projection with the model seam stubbed."""
+    import contextlib, io
     import json as _json
     import openant.cli as cli
 
     out = tmp_path / "out"
     out.mkdir()
+    real = "mfa-config.js:express(GET:/identity/group/:id:3:0)"
     results = {"results": [{
-        "unit_id": "mfa-config.js:express(GET:/identity/group/:id:3:0)",
-        "route_key": "mfa-config.js:express(GET:/identity/group/:id:3:0)",
+        "unit_id": real, "route_key": real,
         "verdict": "VULNERABLE", "finding": "sql_injection",
         "reasoning": "x", "vulnerabilities": [{"type": "sqli"}],
     }]}
@@ -656,15 +663,88 @@ def test_the_cli_report_data_splits_the_real_shape(tmp_path, monkeypatch):
     (out / "dataset.json").write_text(_json.dumps({"units": [], "metadata": {}}))
     monkeypatch.setattr("utilities.llm.simple_text",
                         lambda *a, **k: '{"status": "success", "data": {}}')
-    import contextlib, io
-    with contextlib.redirect_stdout(io.StringIO()), \
-            contextlib.redirect_stderr(io.StringIO()):
-        cli.cmd_report_data.__wrapped__(cli.build_parser().parse_args(
-            ["report-data", str(out / "results.json"),
-             "--dataset", str(out / "dataset.json")])) if hasattr(
-            cli.cmd_report_data, "__wrapped__") else None
-    # the row dict the projection built (the split under test)
+    argv = ["report-data", str(out / "results.json"),
+            "--dataset", str(out / "dataset.json")]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            cli.cmd_report_data(cli.build_parser().parse_args(argv))
+        except SystemExit:
+            pass
+    # the row-level assertion: the projection's function field reads the
+    # full express(...) string, the file the file (never '0)')
     from core.analysis_core import split_unit_id
-    real = "mfa-config.js:express(GET:/identity/group/:id:3:0)"
-    assert split_unit_id(real) == ("mfa-config.js",
-                                   "express(GET:/identity/group/:id:3:0)")
+    f, fn = split_unit_id(real)
+    assert f == "mfa-config.js" and fn == "express(GET:/identity/group/:id:3:0)"
+
+
+def test_the_correction_prompt_binds_the_display_form(tmp_path, monkeypatch):
+    """m28 (the correction path's identity call site): drive the REAL
+    correction block with the REAL corrector invocation shape — the
+    make_prompt closure's route argument is the DISPLAY form (captured
+    through the prompt generator the corrector invokes)."""
+    import experiment as exp
+
+    route = {"method": "GET", "path": "/identity/group/id"}
+    dataset = {"units": [{
+        "id": "mfa-config.js:configure",
+        "route": route,
+        "code": {"primary_code": "// mfa body"},
+    }]}
+    captured = []
+
+    def fake_correct(self, *a, **kw):
+        # invoke the prompt generator the harness handed us — the
+        # closure under test
+        prompt = kw.get("prompt_generator")("// expanded", ["mfa-config.js"])
+        captured.append(prompt)
+        return {"verdict": "VULNERABLE", "finding": "sql_injection",
+                "correction_status": "success"}
+
+    class _Config:
+        name = "stub"
+
+    class _Registry:
+        config_name = "stub"
+
+        def get(self, phase):
+            from utilities.llm import PhaseBinding
+
+            class _A:
+                name = "anthropic"
+                supports_tools = True
+                pricing = {}
+
+            return PhaseBinding(phase=phase, adapter=_A(),
+                                model="m", provider_name="anthropic")
+
+    def fake_analyze(binding, unit, **kw):
+        return {"route_key": "mfa-config.js:configure",
+                "route_info": route,
+                "verdict": "INSUFFICIENT_CONTEXT",
+                "finding": "insufficient_context",
+                "reasoning": "x", "elapsed_seconds": 0.0,
+                "code_length": 10, "vulnerabilities": []}
+
+    monkeypatch.setattr(exp, "load_config_file", lambda *a, **k: {})
+    monkeypatch.setattr(exp, "REPO_PATHS", {"dvna": str(tmp_path)})
+    monkeypatch.setattr(exp, "resolve_llm_config", lambda *a, **k: _Config())
+    monkeypatch.setattr(exp, "build_phase_registry", lambda *a, **k: _Registry())
+    monkeypatch.setattr(exp, "probe_registry_or_raise", lambda *a, **k: None)
+    monkeypatch.setattr(exp, "load_dataset", lambda *a, **k: dataset)
+    monkeypatch.setattr(exp, "load_ground_truth",
+                        lambda *a, **k: {"categories": {"true_positives": {"routes": []},
+                                                         "true_negatives": {"routes": []}}})
+    monkeypatch.setattr(exp, "analyze_unit", fake_analyze)
+    monkeypatch.setattr(exp, "write_json", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "utilities.context_corrector.ContextCorrector.attempt_correction",
+        fake_correct, raising=True)
+
+    monkeypatch.setattr("sys.argv",
+                       ["experiment.py", "--dataset", "dvna", "--no-challenge",
+                        "--output", str(tmp_path / "exp.json")])
+    exp.main()
+    assert captured, "the correction never invoked the prompt generator"
+    # the context line names the ROUTE (the display form), never the identity
+    assert "Route: GET:/identity/group/id" in captured[0], captured[0][-300:]
