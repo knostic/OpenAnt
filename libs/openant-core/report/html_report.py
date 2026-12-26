@@ -175,10 +175,6 @@ def prepare_findings_summary(experiment: dict, dataset: dict) -> list:
 
         findings.append({
             'file': extract_file(route_key),
-            # #719 (the r2-D5 catch): the function column follows the
-            # first-colon contract (the last-colon split read '0)' on the
-            # real route-unit id)
-            'function': split_unit_id(route_key)[1] if ':' in route_key else route_key,
             'unit_id': route_key,
             # Fall back to raw ``verdict`` when ``finding`` is absent (see
             # verdict-count site below); keeps finding-less vulns actionable.
