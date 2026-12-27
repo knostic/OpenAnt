@@ -812,3 +812,22 @@ def test_the_help_text_names_the_unit(entry):
                           cwd=str(_CORE_ROOT), env=dict(_os.environ, PYTHONPATH=str(_CORE_ROOT)))
     assert proc.returncode == 0
     assert "code-point budget" in proc.stdout and "byte budget" not in proc.stdout, entry
+
+
+# --- the reader reach of the wiring (the C4 chain's two green reverts) -------
+
+@pytest.mark.parametrize("entry, needle", [
+    ("parsers/c/test_pipeline.py", "opts['max_enhanced_chars'] = self.max_enhanced_chars"),
+    ("parsers/php/test_pipeline.py", "gen_options['max_enhanced_chars'] = self.max_enhanced_chars"),
+    ("parsers/ruby/test_pipeline.py", "gen_options['max_enhanced_chars'] = self.max_enhanced_chars"),
+])
+def test_the_class_pipelines_put_the_budget_into_the_generator_options(entry, needle):
+    """The stored option reaches the unit generator's options dict (the one-line
+    wiring hunk's kill: its revert leaves the generator on the default)."""
+    assert needle in (_CORE_ROOT / entry).read_text(), entry
+
+
+def test_the_go_usage_text_names_the_flag():
+    """The Go binary's usage block documents the flag (the usage hunk's kill)."""
+    source = (_CORE_ROOT / "parsers" / "go" / "go_parser" / "main.go").read_text()
+    assert "--max-enhanced-chars  Per-unit code-point budget" in source
