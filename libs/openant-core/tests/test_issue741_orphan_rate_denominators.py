@@ -8,9 +8,13 @@ coverage is best. The reported measurement (swift-binary-parsing, ``--library-mo
 and the library core was kept 164/172. 95% was a statement about the 80, never about
 the analysis.
 
-This is the PRESENTATION defect. #722 is the POLICY ask (promote the advisory to a
-decision input); the fire condition here is deliberately BYTE-UNCHANGED —
-``test_the_fire_condition_is_untouched`` is the lock that proves it.
+This is the PRESENTATION defect. #722 (landed) is the POLICY: the same fire
+condition now retains the orphan roots and their forward closure, so on THIS
+fixture — 76 of 80 orphans — the filter-level tests below assert the guard's
+record and its sentence (which carries the #741 denominators); the
+helper-level tests keep the pre-#722 advisory text pinned for the no-guard
+contract, and ``test_the_fire_condition_is_untouched`` is the lock that the
+two never disagree.
 
 The fix prints all three numbers the issue asks for, in the one channel that reaches a
 human on a multi-language scan (``core/scanner.py:217`` lifts the advisory STRING;
@@ -98,12 +102,17 @@ def _swift_rf(tmp_path, module):
 
 def _assert_fixture_is_the_issues_shape(rf):
     """The fixture reproduces the filed measurement before anything is asserted
-    about the rendering — a drifted fixture must fail HERE, not as a rate mismatch."""
+    about the rendering — a drifted fixture must fail HERE, not as a rate mismatch.
+    Since #722 the 95%-orphan prune is the orphan guard's shape: every one of the
+    80 is retained (76 roots + the 4 dead-cluster members in their closure), so
+    the FINAL prune is empty and the record's rate keys describe the would-be
+    prune (the guard's input)."""
     assert rf["original_units"] == N_TOTAL
-    assert rf["filtered_out"] == N_PRUNED
-    assert rf["pruned_orphan_count"] == N_ORPHAN
-    assert rf["pruned_in_dead_cluster_count"] == N_CLUSTER
-    assert rf["reduction_percentage"] == PRUNE_FRACTION
+    guard = rf["orphan_guard"]
+    assert guard["would_prune_units"] == N_PRUNED and guard["orphan_roots"] == N_ORPHAN, guard
+    assert guard["retained_units"] == N_PRUNED and guard["pruned_after_guard"] == 0, guard
+    assert rf["filtered_out"] == 0 and rf["reduction_percentage"] == 0, rf
+    assert rf["pruned_orphan_count"] == 0 and rf["pruned_in_dead_cluster_count"] == 0, rf
 
 
 # --- the issue's regression-test shape, on BOTH production callers ---------------
@@ -112,9 +121,9 @@ def test_core_advisory_carries_both_rates_and_the_prune_fraction(tmp_path):
     rf = _core_rf(tmp_path, module=parser_adapter)
     _assert_fixture_is_the_issues_shape(rf)
     advisory = rf["orphan_advisory"]
-    # the current rate, unchanged (76/80)
-    assert f"{N_ORPHAN} of {N_PRUNED} pruned units" in advisory
-    assert f"{RATE_PRUNED}%" in advisory
+    # the guard's sentence names the would-be prune and its rate (76/80)
+    assert f"{N_ORPHAN} of {N_PRUNED} would-be-pruned units" in advisory
+    assert f"{RATE_PRUNED}%" in advisory and "RETAINED" in advisory
     # the coverage signal (76/359) — absent at the base
     assert f"{RATE_PARSED}%" in advisory, (
         "the advisory must carry orphans/parsed — the coverage signal; "
