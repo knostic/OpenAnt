@@ -487,6 +487,23 @@ PIPELINE_CLASSES = {
 }
 
 
+@pytest.mark.parametrize("lang", ["go", "javascript"])
+def test_the_subprocess_pipelines_store_the_budget_option(lang):
+    """The Go and JavaScript pipeline classes store the option from their
+    constructor (the param and assignment hunks' kill: a reverted parameter is a
+    TypeError, a reverted assignment leaves the attribute missing)."""
+    module_name, cls_name = PIPELINE_CLASSES[lang]
+    import os as _os
+    lang_dir = _CORE_ROOT / "parsers" / lang
+    driver = (f"import sys, json; sys.path.insert(0, {json.dumps(str(lang_dir))}); sys.path.insert(0, {json.dumps(str(_CORE_ROOT))});"
+              f"from test_pipeline import {cls_name}; p = {cls_name}('/tmp/issue721-nonexistent-repo', max_enhanced_chars=123);"
+              "print(p.max_enhanced_chars)")
+    proc = subprocess.run([sys.executable, "-c", driver], capture_output=True, text=True, timeout=120,
+                          cwd=str(lang_dir), env=dict(_os.environ, PYTHONPATH=str(_CORE_ROOT)))
+    assert proc.returncode == 0, (lang, proc.stderr[-400:])
+    assert proc.stdout.strip() == "123", lang
+
+
 @pytest.mark.parametrize("lang", ["c", "php", "ruby"])
 def test_every_pipeline_class_carries_the_budget_option_to_its_generator(lang):
     """The in-process class pipelines: the option is stored on the pipeline and
@@ -522,9 +539,13 @@ def test_every_entry_point_forwards_the_budget_flag(entry):
     """The forward from argparse to the generator is pinned on the source of
     each entry point (a one-line wiring hunk; its revert drops the forward)."""
     source = (_CORE_ROOT / entry).read_text()
+    if entry == "parsers/javascript/test_pipeline.py":
+        # its main unpacks the arg into a local before the pipeline call: both
+        # lines are the forward
+        assert "max_enhanced_chars = args.max_enhanced_chars" in source and "max_enhanced_chars=max_enhanced_chars" in source, entry
+        return
     assert ("max_enhanced_chars=args.max_enhanced_chars" in source
-            or "'max_enhanced_chars': args.max_enhanced_chars" in source
-            or "max_enhanced_chars=max_enhanced_chars" in source), entry
+            or "'max_enhanced_chars': args.max_enhanced_chars" in source), entry
 
 
 def test_the_python_parse_repository_passes_the_option_through():
