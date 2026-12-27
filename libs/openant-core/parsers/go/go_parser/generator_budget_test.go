@@ -188,6 +188,29 @@ func TestIssue721FullPipelineHonorsTheBudget(t *testing.T) {
 	if budgeted == 0 {
 		t.Fatalf("no unit was budgeted under a 600-char budget - the flag does not reach the generator")
 	}
+	// #721: deps_inlined describes the assembled code exactly - true iff at
+	// least one dependency part is present (a file boundary in the assembly)
+	for _, unit := range dataset.Units {
+		// the marker, when present, is itself one boundary-separated part
+		parts := strings.Count(unit.Code.PrimaryCode, FileBoundary)
+		if strings.Contains(unit.Code.PrimaryCode, "(#721)]") {
+			parts--
+		}
+		want := parts >= 1
+		if unit.Code.PrimaryOrigin.DepsInlined != want {
+			t.Fatalf("deps_inlined=%v but the assembly carries %d dependency parts", unit.Code.PrimaryOrigin.DepsInlined, parts)
+		}
+	}
+	// and an assembly that fits the budget is kept whole and unmarked (the
+	// marker's reserve must not shrink it): a 100-rune primary + a 300-rune dep
+	// under a 500-rune budget
+	g500 := NewGenerator("/repo", &AnalyzerOutput{Functions: map[string]FunctionInfo{
+		"d.go:dep": {FilePath: "d.go", Code: strings.Repeat("d", 300), Name: "dep", UnitType: "function"},
+	}}, &CallGraph{}, 3, 500)
+	text500, _, _ := g500.assembleEnhancedCode(FunctionInfo{FilePath: "a.go", Code: strings.Repeat("p", 100), Name: "f", UnitType: "function"}, []string{"d.go:dep"})
+	if strings.Contains(text500, "#721") || utf8.RuneCountInString(text500) != 100+300+utf8.RuneCountInString(FileBoundary) {
+		t.Fatalf("a fitting assembly was cut: %d runes, marked=%v", utf8.RuneCountInString(text500), strings.Contains(text500, "#721"))
+	}
 	// and with the budget disabled the same module assembles everything
 	full, err := runFullPipeline(module, false, 3, 0)
 	if err != nil {

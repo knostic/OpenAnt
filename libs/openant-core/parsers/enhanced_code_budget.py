@@ -91,6 +91,14 @@ def budget_chunks(chunks: Sequence[Tuple[str, Optional[str]]], max_chars: int,
             room = max(0, min(room, max_chars))
         return BudgetResult([(primary[:room], primary_file)], len(chunks) - 1,
                             boundary + marker, True)
+    # Pass 1: does everything fit the budget as stated? Then the assembly is
+    # byte-identical to the unbudgeted render and carries no marker — the
+    # reserve for the marker must not shrink an assembly that already fits.
+    total = sum(len(text) for text, _ in chunks)
+    if total <= max_chars:
+        return BudgetResult(list(chunks), 0, None, False)
+    # Pass 2: something must be omitted, so room is reserved for the marker
+    # line and the remaining chunks are included while they fit.
     limit = max_chars - _MARKER_ROOM
     included = [chunks[0]]
     total = len(primary)
@@ -102,8 +110,6 @@ def budget_chunks(chunks: Sequence[Tuple[str, Optional[str]]], max_chars: int,
         else:
             omitted = len(chunks) - len(included)
             break
-    if omitted == 0:
-        return BudgetResult(included, 0, None, False)
     marker = truncation_marker(omitted, max_chars)
     return BudgetResult(included, omitted, boundary + marker, False)
 

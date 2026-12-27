@@ -105,6 +105,13 @@ function budgetChunks(chunks, maxChars, boundary) {
         return { included: [[cut, primaryFile]], omitted: chunks.length - 1,
                  marker: boundary + marker, primaryTruncated: true };
     }
+    // Pass 1: does everything fit the budget as stated? Then the assembly is
+    // byte-identical to the unbudgeted render and carries no marker.
+    const totalAll = chunks.reduce((acc, chunk) => acc + codePointLength(chunk[0]), 0);
+    if (totalAll <= maxChars) {
+        return { included: chunks.slice(), omitted: 0, marker: null, primaryTruncated: false };
+    }
+    // Pass 2: something must be omitted, so room is reserved for the marker line.
     const MARKER_ROOM = 160;
     const limit = maxChars - MARKER_ROOM;
     const included = [chunks[0]];
@@ -119,9 +126,6 @@ function budgetChunks(chunks, maxChars, boundary) {
             omitted = chunks.length - included.length;
             break;
         }
-    }
-    if (omitted === 0) {
-        return { included, omitted: 0, marker: null, primaryTruncated: false };
     }
     return { included, omitted, marker: boundary + enhancedCodeTruncationMarker(omitted, maxChars), primaryTruncated: false };
 }

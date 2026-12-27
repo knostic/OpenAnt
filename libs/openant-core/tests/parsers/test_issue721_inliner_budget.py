@@ -915,3 +915,77 @@ def test_the_go_generate_command_applies_the_flag_to_the_emitted_dataset(tmp_pat
     assert budgeted, "the flag did not reach the generator through the generate command"
     for u in budgeted:
         assert len(u["code"]["primary_code"]) <= 600 + 60 + 160
+
+
+# --- the final audit's catches (A721-03 / A721-04) -----------------------------
+
+def test_an_assembly_that_fits_the_budget_is_kept_whole_even_near_the_budget():
+    """A721-04: the marker's reserve must not shrink an assembly that already
+    fits the stated budget (a 100-char primary + a 300-char dependency under a
+    500-char budget is kept whole and unmarked, byte-identical to the disabled
+    render)."""
+    from parsers.enhanced_code_budget import budget_chunks  # noqa: PLC0415
+    boundary = _boundary()
+    chunks = [("p" * 100, "a.c"), (boundary + "d" * 300, "d.c")]
+    result = budget_chunks(chunks, 500, boundary)
+    assert result.included == chunks and result.marker is None and result.omitted == 0
+
+
+@pytest.mark.parametrize("lang", C_SHAPED)
+def test_the_c_shaped_generators_keep_an_assembly_that_fits_the_budget_whole(lang):
+    gen = _c_generator(500, lang)
+    primary = {"code": "p" * 100, "name": "f", "file_path": "a.c"}
+    deps = [{"code": "d" * 300, "file_path": "d.c", "name": "d"}]
+    text, up, _ = gen.assemble_enhanced_code_budgeted(primary, deps, [])
+    assert len(up) == 1 and "(#721)" not in text
+    assert text == _c_generator(0, lang).assemble_enhanced_code_budgeted(primary, deps, [])[0]
+
+
+@pytest.mark.parametrize("lang", ["swift", "rust", "zig"])
+def test_the_per_file_generators_keep_an_assembly_that_fits_the_budget_whole(lang):
+    module = __import__(f"parsers.{lang}.unit_generator", fromlist=["UnitGenerator"])
+    functions = {f"{lang}/main.{lang}": {"name": "f", "file_path": f"{lang}/main.{lang}", "code": "p" * 100, "unit_type": "function", "start_line": 1, "end_line": 2},
+                 f"{lang}/dep.{lang}:d": {"name": "d", "file_path": f"{lang}/dep.{lang}", "code": "d" * 300, "unit_type": "function", "start_line": 1, "end_line": 2}}
+    cg = {"functions": functions, "classes": {}, "call_graph": {}, "reverse_call_graph": {}}
+    budgeted = module.UnitGenerator(cg, "/repo", 3, 500)
+    text, files, _ = budgeted._build_enhanced_code(f"{lang}/main.{lang}", functions[f"{lang}/main.{lang}"], {f"{lang}/dep.{lang}:d"})
+    assert "(#721)" not in text and len(files) == 2
+
+
+@needs_node
+def test_the_javascript_selection_keeps_an_assembly_that_fits_the_budget_whole():
+    js_file = _CORE_ROOT / "parsers" / "javascript" / "unit_generator.js"
+    script = (
+        "const { budgetChunks, FILE_BOUNDARY } = require(" + json.dumps(str(js_file)) + ");\n"
+        "const chunks = [['p'.repeat(100), 'a.js'], [FILE_BOUNDARY + 'd'.repeat(300), 'd.js']];\n"
+        "const r = budgetChunks(chunks, 500, FILE_BOUNDARY);\n"
+        "process.stdout.write(JSON.stringify({ included: r.included.length, marker: r.marker }));\n"
+    )
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {"included": 2, "marker": None}
+
+
+@needs_node
+def test_the_javascript_cli_without_the_flag_uses_the_default_budget(tmp_path):
+    """A721-03: the default CLI path (no --max-enhanced-chars) depends on the
+    option's null-sentinel declaration: a scratch copy with only that line
+    removed fails with a ReferenceError, so the declaration is load-bearing."""
+    js_file = _CORE_ROOT / "parsers" / "javascript" / "unit_generator.js"
+    analyzer = tmp_path / "analyzer_output.json"
+    analyzer.write_text(json.dumps({"functions": {"a.js:f": {"name": "f", "code": "function f(){ return 0; }", "startLine": 1, "endLine": 2}}, "classes": {}, "repoRoot": "/repo"}))
+    out_file = tmp_path / "dataset.json"
+    proc = subprocess.run([NODE, str(js_file), str(analyzer), "--output", str(out_file)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(out_file.read_text())["units"][0]["id"] == "a.js:f"
+    # the declaration removed: the same default path crashes (the sentinel is read)
+    src = js_file.read_text()
+    assert src.count("    let maxEnhancedChars = null;") == 1
+    # written beside the original (it requires its sibling modules), removed after
+    broken = js_file.parent / "unit_generator_broken_probe.js"
+    try:
+        broken.write_text(src.replace("    let maxEnhancedChars = null;", "    // (declaration removed)", 1))
+        proc2 = subprocess.run([NODE, str(broken), str(analyzer), "--output", str(tmp_path / "d2.json")], capture_output=True, text=True, timeout=60)
+    finally:
+        broken.unlink(missing_ok=True)
+    assert proc2.returncode != 0 and "maxEnhancedChars is not defined" in proc2.stderr, (proc2.returncode, proc2.stderr[-200:])

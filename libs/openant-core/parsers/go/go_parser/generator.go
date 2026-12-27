@@ -94,6 +94,16 @@ func budgetChunks(chunks []budgetChunk, maxChars int, boundary string) (included
 		// multi-byte UTF-8 sequence and emit invalid UTF-8 as primary_code
 		return []budgetChunk{{truncateRunes(primary.text, room), primary.filePath}}, boundary + m, true
 	}
+	// Pass 1: does everything fit the budget as stated? Then the assembly is
+	// byte-identical to the unbudgeted render and carries no marker.
+	totalAll := 0
+	for _, chunk := range chunks {
+		totalAll += utf8.RuneCountInString(chunk.text)
+	}
+	if totalAll <= maxChars {
+		return chunks, "", false
+	}
+	// Pass 2: something must be omitted, so room is reserved for the marker line.
 	limit := maxChars - enhancedCodeMarkerRoom
 	included = []budgetChunk{primary}
 	total := utf8.RuneCountInString(primary.text)
@@ -106,9 +116,6 @@ func budgetChunks(chunks []budgetChunk, maxChars int, boundary string) (included
 			omitted = len(chunks) - len(included)
 			break
 		}
-	}
-	if omitted == 0 {
-		return included, "", false
 	}
 	return included, boundary + enhancedCodeTruncationMarker(omitted, maxChars, false), false
 }
