@@ -181,6 +181,9 @@ _EXPECTED_ANTHROPIC_CURRENT = {
     "claude-fable-5-1": {"input": 10.00, "output": 50.00},
     "claude-mythos-5": {"input": 10.00, "output": 50.00},
     "claude-mythos-5-1": {"input": 10.00, "output": 50.00},
+    # The 5.2 pair prices BELOW its 5.1 predecessors ($8/$40 against $10/$50) (Anthropic's live pricing page + the live OpenRouter catalogue, both fetched 2026-12-27, both agreeing to the cent).
+    "claude-fable-5-2": {"input": 8.00, "output": 40.00},
+    "claude-mythos-5-2": {"input": 8.00, "output": 40.00},
     "claude-opus-4-7": {"input": 5.00, "output": 25.00},
     # #648: the 4.5-generation census + the opus-4-6 status flip — every
     # rate independently sourced (Anthropic's live pricing page + the live
@@ -207,6 +210,9 @@ _EXPECTED_ANTHROPIC_CURRENT = {
     # Opus 5's $5/$25), so this snapshot's value is NOT the family rate.
     "claude-opus-5-5": {"input": 4.00, "output": 20.00},
     "claude-sonnet-5-5": {"input": 2.00, "output": 10.00},
+    # The 5.6 pair prices at its 5.5 predecessors' rates (Anthropic's live pricing page + the live OpenRouter catalogue, both fetched 2026-12-27, both agreeing to the cent).
+    "claude-opus-5-6": {"input": 4.00, "output": 20.00},
+    "claude-sonnet-5-6": {"input": 2.00, "output": 10.00},
     # Haiku 5.5's BASE (prompts up to 100k) row — the page prices this one
     # model by prompt length and the record models the base tier only; the
     # record's own source field names the untracked over-100k tier.
