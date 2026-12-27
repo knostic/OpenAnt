@@ -40,6 +40,14 @@ NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="node is required for the JavaScript generator")
 
 
+def _run_node_script(script, tmp_path):
+    """Run a probe script from a FILE: a probe embedding a budget-sized payload
+    is larger than one argv element may be on Linux (128 KiB) or Windows (32 KiB)."""
+    probe = tmp_path / "probe.js"
+    probe.write_text(script)
+    return subprocess.run([NODE, str(probe)], capture_output=True, text=True)
+
+
 def _budget():
     from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS, budget_chunks, truncation_marker
     return DEFAULT_MAX_ENHANCED_CODE_CHARS, budget_chunks, truncation_marker
@@ -338,7 +346,7 @@ def test_the_go_literals_match_the_python_module():
 
 @needs_node
 @needs_node
-def test_the_javascript_public_assembly_is_budgeted_through_the_generator_option():
+def test_the_javascript_public_assembly_is_budgeted_through_the_generator_option(tmp_path):
     """The falsifier on the pre-existing public JavaScript method (assertion-red
     at the base, where the option is unknown and the join is unbounded)."""
     js_file = _CORE_ROOT / "parsers" / "javascript" / "unit_generator.js"
@@ -350,7 +358,7 @@ const funcData = {{ code: 'function f() {{ return 0; }}', filePath: 'a.js' }};
 const text = gen._assembleEnhancedCode(funcData, {json.dumps(deps)}, []);
 process.stdout.write(JSON.stringify({{ len: text.length, marker: text.endsWith('(#721)]') }}));
 """
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True)
+    out = _run_node_script(script, tmp_path)
     assert out.returncode == 0, out.stderr
     result = json.loads(out.stdout)
     assert result["len"] <= 60_000 + 200, result
@@ -358,7 +366,7 @@ process.stdout.write(JSON.stringify({{ len: text.length, marker: text.endsWith('
 
 
 @needs_node
-def test_the_javascript_budgeted_assembly_stops_at_the_budget_with_the_marker():
+def test_the_javascript_budgeted_assembly_stops_at_the_budget_with_the_marker(tmp_path):
     from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS, truncation_marker
     js_file = _CORE_ROOT / "parsers" / "javascript" / "unit_generator.js"
     deps = [{"code": f"function dep{i}(){{return {i};}} /* {'x' * 300} */", "filePath": f"d{i}.js", "id": f"d{i}.js:dep{i}"} for i in range(400)]
@@ -370,7 +378,7 @@ const deps = {json.dumps(deps)};
 const out = gen._assembleEnhancedCodeBudgeted(funcData, deps, []);
 process.stdout.write(JSON.stringify({{ len: out.text.length, up: out.includedUpstream.length, marker: out.text.endsWith({json.dumps('(#721)]')}) }}));
 """
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True)
+    out = _run_node_script(script, tmp_path)
     assert out.returncode == 0, out.stderr
     result = json.loads(out.stdout)
     assert result["marker"] is True
@@ -396,7 +404,7 @@ def test_deps_inlined_is_false_when_the_budget_drops_every_dependency(lang):
 
 
 @needs_node
-def test_the_javascript_zero_budget_disables_the_cap():
+def test_the_javascript_zero_budget_disables_the_cap(tmp_path):
     """r1-F2: an explicit 0 disables the budget in the JavaScript generator too
     (the Python generators' semantics; `??` not `||`)."""
     js_file = _CORE_ROOT / "parsers" / "javascript" / "unit_generator.js"
@@ -407,7 +415,7 @@ const gen = new UnitGenerator('/tmp/issue721-probe', 'probe', {{ maxEnhancedChar
 const out = gen._assembleEnhancedCodeBudgeted({{ code: 'function f() {{ return 0; }}', filePath: 'a.js' }}, {json.dumps(deps)}, []);
 process.stdout.write(JSON.stringify({{ len: out.text.length, up: out.includedUpstream.length, marker: out.text.includes('(#721)') }}));
 """
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True)
+    out = _run_node_script(script, tmp_path)
     assert out.returncode == 0, out.stderr
     result = json.loads(out.stdout)
     assert result["up"] == 400 and result["marker"] is False and result["len"] > 60_000, result
