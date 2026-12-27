@@ -27,6 +27,17 @@ VERIFICATION_SYSTEM_PROMPT = """You are a penetration tester. You only report vu
 # parser/archive class whose whole attack surface is attacker-supplied input).
 PERSONA_BROWSER_ONLY = """You are an attacker on the internet. You have a browser and nothing else. No server access, no admin credentials, no ability to modify files on the server."""
 
+# #720: the no-context arm. When application-context extraction fails or the
+# target type is unsupported, verify used to fall back to PERSONA_BROWSER_ONLY
+# plus the local-access rejection rule — a browser-only attacker that explicitly
+# rejects local-process surfaces, which are the typical surface of the
+# libraries, CLIs and daemons a context-less scan targets. The fallback still
+# fires (ARCHITECTURE §4: absence falls back); it no longer assumes a web
+# application. Hashed by verify's checkpoint identity like the other personas
+# (the None render is inside the fold), so a resumed pre-fix scan re-pays verify.
+PERSONA_NO_CONTEXT = """You are an attacker whose position relative to this target is UNKNOWN: the application type could not be determined, so this may be a web application, a library, a CLI tool or a daemon. Do NOT assume a web application, and do NOT assume you are limited to a browser.
+Reason about reachability from the code itself: who can reach the entry point, what input or access they control, and which trust boundary is crossed. An attack that requires local input to a library, a CLI tool or a daemon IS in scope — judge it on the code's evidence, not on the attacker's position."""
+
 PERSONA_REMOTE_ONLY = """You are an attacker on the internet. You have a browser and nothing else.
 No server access, no admin credentials, no ability to modify files on the server, and NO ABILITY TO RUN CLI COMMANDS.
 
@@ -272,6 +283,16 @@ def attacker_model_descriptor(app_context: "ApplicationContext") -> dict:
                    "; this CLI tool/library's local access is the "
                    "operator's own.")),
         }
+    if app_context is None:
+        # #720: the methodology line for a context-less scan must not claim
+        # a browser attacker the prompt no longer renders.
+        return {
+            "kind": "no_context",
+            "attacker": (
+                "Unknown target type (no application context): the attacker's "
+                "position is undecided; reachability is judged from the code "
+                "itself, local-process surfaces included."),
+        }
     return {
         "kind": "browser_only",
         "attacker": (
@@ -466,9 +487,11 @@ Context:
         from prompts.threat_model_render import render_attacker_personas
         attacker_description = render_attacker_personas(app_context)
     elif app_context is None:
-        # No context at all: the conservative default, byte-identical to the
-        # pre-#621 render (verify's checkpoint identity hashes this arm).
-        attacker_description = PERSONA_BROWSER_ONLY
+        # No context at all (#720): the target type is unknown — the
+        # browser-only persona (and the local-access rule below) rejected
+        # local-process findings on persona grounds. Verify's checkpoint
+        # identity hashes this arm through the None render.
+        attacker_description = PERSONA_NO_CONTEXT
     elif app_context.suppress_local_only():
         # All-trusted CLI/library: byte-identical to the pre-#621 render
         # (#653: a web_app reaching this branch gets the web persona —
@@ -495,22 +518,25 @@ Context:
     # means, so keeping it would contradict the profiles rendered above.
     # #621: gate it on the SAME predicate the persona uses — the rule fires
     # only where local access is genuinely the operator's own machine (the
-    # all-trusted CLI/library, or no context at all, which keeps the
-    # pre-#621 render byte-identical). For the untrusted-input class the rule
-    # contradicted the persona (attacker-supplied input IS the attack
-    # surface, pushing parser findings toward SAFE); for remote/web apps the
-    # browser persona already excludes local access, so the rule was noise.
+    # all-trusted CLI/library). #720: no context at all no longer fires it —
+    # the target type is unknown there, so "a CLI tool/library's local access
+    # is the operator's own" is an assumption, not a fact, and the rule
+    # rejected local-process findings on persona grounds. For the
+    # untrusted-input class the rule contradicted the persona (attacker-supplied
+    # input IS the attack surface, pushing parser findings toward SAFE); for
+    # remote/web apps the browser persona already excludes local access, so the
+    # rule was noise.
     local_access_rule = (
         ""
-        if (app_context is not None and app_context.has_threat_model())
+        if (app_context is None
+             or (app_context is not None and app_context.has_threat_model()))
         else ("\n- If this is a web application and the attack requires "
               "operator-local access a browser user cannot reach, it is NOT a vulnerability."
-              if (app_context is not None
-                  and app_context.suppress_local_only()
+              if (app_context.suppress_local_only()
                   and str(getattr(app_context, "application_type", "")) == "web_app")
               else ("\n- If this is a CLI tool/library and the attack requires "
                     "local access, it is NOT a vulnerability."
-                    if (app_context is None or app_context.suppress_local_only())
+                    if app_context.suppress_local_only()
                     else ""))
     )
 
