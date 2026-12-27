@@ -32,6 +32,7 @@ from parsers.swift.repository_scanner import RepositoryScanner  # noqa: E402
 from parsers.swift.function_extractor import FunctionExtractor  # noqa: E402
 from parsers.swift.call_graph_builder import CallGraphBuilder  # noqa: E402
 from parsers.swift.unit_generator import UnitGenerator  # noqa: E402
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS
 
 
 def main():
@@ -54,6 +55,7 @@ def main():
         help="Seed the exported public API as entry points (for libraries/frameworks with no main/route/CLI)",
     )
     parser.add_argument("--dependency-depth", type=int, default=3, help="Maximum depth for dependency resolution")
+    parser.add_argument("--max-enhanced-chars", type=int, default=DEFAULT_MAX_ENHANCED_CODE_CHARS, help="Per-unit code-point budget for assembled enhanced code (#721; 0 disables)")
 
     args = parser.parse_args()
 
@@ -118,7 +120,8 @@ def main():
 
         # Stage 4: Unit Generator
         print("[Swift Parser] Stage 4: Generating analysis units...", file=sys.stderr)
-        generator = UnitGenerator(call_graph_output, str(repo_path), dependency_depth=args.dependency_depth)
+        generator = UnitGenerator(call_graph_output, str(repo_path), dependency_depth=args.dependency_depth,
+            max_enhanced_chars=args.max_enhanced_chars)
         dataset, analyzer_output = generator.generate(name=args.name)
         # B3: surface the reachability-filter record (prune telemetry + invariant) in
         # dataset metadata — parity with js/go/c/ruby/php, which all write this block.

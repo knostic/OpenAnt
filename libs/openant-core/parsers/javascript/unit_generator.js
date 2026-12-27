@@ -54,6 +54,78 @@ const { DependencyResolver } = require('./dependency_resolver');
 // marker instead of re-defining it and risking silent drift).
 const FILE_BOUNDARY = '\n\n// ========== File Boundary ==========\n\n';
 
+// #721: the per-unit budget for assembled enhanced code. A LITERAL COPY of
+// parsers/enhanced_code_budget.py (DEFAULT_MAX_ENHANCED_CODE_CHARS and the
+// marker sentence) — tests/parsers/javascript/test_issue721_inliner_budget.js
+// pins the two to each other, so a change on one side cannot drift silently.
+const DEFAULT_MAX_ENHANCED_CODE_CHARS = 60000;
+
+function enhancedCodeTruncationMarker(omitted, budget, primaryTruncated = false) {
+    const what = primaryTruncated
+        ? 'the primary code was truncated'
+        : `${omitted} dependency part(s) omitted`;
+    return `... [enhanced code truncated at ${budget} chars: ${what} (#721)]`;
+}
+
+// The shared selection (parsers/enhanced_code_budget.budget_chunks): the primary
+// chunk is always kept (truncated only when it alone exceeds the budget); the
+// remaining chunks are included in order while the whole fits; the first chunk
+// that does not fit ends the selection and the marker is appended.
+// A "char" is a Unicode code point everywhere (the Python module measures code
+// points); String.length counts UTF-16 units, so the budget is measured with
+// this helper on both sides.
+function codePointLength(text) {
+    return Array.from(text).length;
+}
+
+// The longest prefix of `text` that is at most `maxChars` code points long
+// (a prefix cut: it stops at the first code point that does not fit).
+function truncateCodePoints(text, maxChars) {
+    let out = '';
+    let count = 0;
+    for (const ch of text) {
+        if (count + 1 > maxChars) break;
+        out += ch;
+        count += 1;
+    }
+    return out;
+}
+
+function budgetChunks(chunks, maxChars, boundary) {
+    if (!maxChars || maxChars <= 0 || chunks.length === 0) {
+        return { included: chunks.slice(), omitted: 0, marker: null, primaryTruncated: false };
+    }
+    const [primary, primaryFile] = chunks[0];
+    if (codePointLength(primary) > maxChars) {
+        const marker = enhancedCodeTruncationMarker(0, maxChars, true);
+        const room = Math.max(0, Math.min(maxChars - codePointLength(boundary) - codePointLength(marker), maxChars));
+        // a prefix cut on code-point boundaries (a UTF-16 .slice could split a
+        // surrogate pair and emit a lone surrogate)
+        const cut = truncateCodePoints(primary, room);
+        return { included: [[cut, primaryFile]], omitted: chunks.length - 1,
+                 marker: boundary + marker, primaryTruncated: true };
+    }
+    const MARKER_ROOM = 160;
+    const limit = maxChars - MARKER_ROOM;
+    const included = [chunks[0]];
+    let total = codePointLength(primary);
+    let omitted = 0;
+    for (const chunk of chunks.slice(1)) {
+        const chunkLen = codePointLength(chunk[0]);
+        if (total + chunkLen <= limit) {
+            included.push(chunk);
+            total += chunkLen;
+        } else {
+            omitted = chunks.length - included.length;
+            break;
+        }
+    }
+    if (omitted === 0) {
+        return { included, omitted: 0, marker: null, primaryTruncated: false };
+    }
+    return { included, omitted, marker: boundary + enhancedCodeTruncationMarker(omitted, maxChars), primaryTruncated: false };
+}
+
 // A whole boundary line, either comment style, anchored to line starts. Mirrors
 // core/file_boundary.py's _BOUNDARY_LINE — the two must stay in step, which
 // tests/test_hostile_repo.py enforces by requiring every producer to neutralize.
@@ -84,6 +156,11 @@ class UnitGenerator {
         this.repoPath = repoPath;
         this.datasetName = datasetName || path.basename(repoPath);
         this.maxDepth = options.maxDepth || 3;
+        // #721: the per-unit budget for the assembled enhanced code (0 or a
+        // negative value disables it).
+        // `??` not `||`: an explicit 0 DISABLES the budget (the Python generators'
+        // semantics; the parity test pins it)
+        this.maxEnhancedChars = options.maxEnhancedChars ?? DEFAULT_MAX_ENHANCED_CODE_CHARS;
         this.units = [];
         this.resolver = null;  // Initialized in generateUnits
         this.statistics = {
@@ -191,33 +268,49 @@ class UnitGenerator {
      * Assemble enhanced code with all dependencies using file boundary markers
      * Matches DVNA enhanced dataset format expected by experiment.py
      */
-    _assembleEnhancedCode(funcData, upstreamDependencies, downstreamCallers) {
-        const parts = [];
+    _assembleEnhancedCodeBudgeted(funcData, upstreamDependencies, downstreamCallers) {
         const includedCode = new Set();
-
-        // Add primary code first
-        parts.push(funcData.code);
         includedCode.add(funcData.code);
-
-        // Add upstream dependencies (functions this calls)
+        // #721: (text, filePath) chunks — the primary first, every later chunk
+        // already carrying its leading boundary — so the shared budget can
+        // select them and the file list can name only what is present.
+        const chunks = [[neutralizeBoundaries(funcData.code), funcData.filePath || '']];
+        const upstreamChunks = [];
         for (const dep of upstreamDependencies) {
             if (dep.code && !includedCode.has(dep.code)) {
-                parts.push(dep.code);
+                upstreamChunks.push([dep, FILE_BOUNDARY + neutralizeBoundaries(dep.code)]);
                 includedCode.add(dep.code);
             }
         }
-
-        // Add downstream callers (functions that call this)
+        const callerChunks = [];
         for (const caller of downstreamCallers) {
             if (caller.code && !includedCode.has(caller.code)) {
-                parts.push(caller.code);
+                callerChunks.push([caller, FILE_BOUNDARY + neutralizeBoundaries(caller.code)]);
                 includedCode.add(caller.code);
             }
         }
-
         // Neutralize each part before joining — every one is scanned-repository
         // source and may forge the separator.
-        return parts.map(neutralizeBoundaries).join(FILE_BOUNDARY);
+        const ordered = [chunks[0]];
+        for (const [dep, text] of upstreamChunks) {
+            ordered.push([text, dep.filePath || '']);
+        }
+        for (const [caller, text] of callerChunks) {
+            ordered.push([text, caller.filePath || '']);
+        }
+        const result = budgetChunks(ordered, this.maxEnhancedChars, FILE_BOUNDARY);
+        const kept = new Set(result.included.slice(1).map((c) => c[0]));
+        const includedUpstream = upstreamChunks.filter(([, text]) => kept.has(text)).map(([dep]) => dep);
+        const includedCallers = callerChunks.filter(([, text]) => kept.has(text)).map(([caller]) => caller);
+        let text = result.included.map((c) => c[0]).join('');
+        if (result.marker) {
+            text += result.marker;
+        }
+        return { text, includedUpstream, includedCallers };
+    }
+
+    _assembleEnhancedCode(funcData, upstreamDependencies, downstreamCallers) {
+        return this._assembleEnhancedCodeBudgeted(funcData, upstreamDependencies, downstreamCallers).text;
     }
 
     /**
@@ -328,9 +421,11 @@ class UnitGenerator {
         const directCallers = this.resolver.reverseCallGraph[functionId] || [];
 
         // Assemble enhanced code with dependencies (OpenAnt standard format)
-        const filesIncluded = this._collectFilesIncluded(filePath, upstreamDependencies, downstreamCallers);
-        const hasDepsInlined = upstreamDependencies.length > 0 || downstreamCallers.length > 0;
-        const assembledCode = this._assembleEnhancedCode(funcData, upstreamDependencies, downstreamCallers);
+        const assembled = this._assembleEnhancedCodeBudgeted(funcData, upstreamDependencies, downstreamCallers);
+        // #721: the file list names only the dependencies whose code is present
+        const filesIncluded = this._collectFilesIncluded(filePath, assembled.includedUpstream, assembled.includedCallers);
+        const hasDepsInlined = assembled.includedUpstream.length > 0 || assembled.includedCallers.length > 0;
+        const assembledCode = assembled.text;
 
         const unit = {
             id: functionId,
@@ -411,6 +506,7 @@ if (require.main === module) {
     let routesFile = null;
     let datasetName = null;
     let maxDepth = 3;
+    let maxEnhancedChars = null; // #721: null = the default; 0 disables
 
     // Parse arguments
     for (let i = 1; i < args.length; i++) {
@@ -419,6 +515,13 @@ if (require.main === module) {
             i++;
         } else if (args[i] === '--depth' && args[i + 1]) {
             maxDepth = parseInt(args[i + 1], 10);
+            i++;
+        } else if (args[i] === '--max-enhanced-chars' && args[i + 1]) {
+            maxEnhancedChars = Number(args[i + 1]);
+            if (!Number.isInteger(maxEnhancedChars)) {
+                console.error('--max-enhanced-chars requires an integer (0 disables the budget)');
+                process.exit(2);
+            }
             i++;
         } else if (args[i] === '--routes' && args[i + 1]) {
             routesFile = args[i + 1];
@@ -450,7 +553,7 @@ if (require.main === module) {
         console.error(`Processing ${Object.keys(analyzerOutput.functions || {}).length} functions...`);
         console.error(`Dependency resolution depth: ${maxDepth}`);
 
-        const generator = new UnitGenerator(repoPath, datasetName, { maxDepth });
+        const generator = new UnitGenerator(repoPath, datasetName, maxEnhancedChars === null ? { maxDepth } : { maxDepth, maxEnhancedChars });
         const result = generator.generateUnits(analyzerOutput, routeInfo);
 
         // Merge with existing dataset if present
@@ -518,4 +621,13 @@ if (require.main === module) {
     }
 }
 
-module.exports = { UnitGenerator, FILE_BOUNDARY, neutralizeBoundaries };
+// #721: exported so the parity test can execute the marker and budget
+// functions against the Python module they copy.
+module.exports = {
+    UnitGenerator,
+    FILE_BOUNDARY,
+    neutralizeBoundaries,
+    DEFAULT_MAX_ENHANCED_CODE_CHARS,
+    enhancedCodeTruncationMarker,
+    budgetChunks,
+};

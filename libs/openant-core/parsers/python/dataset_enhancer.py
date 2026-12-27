@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 from utilities.file_io import read_json, write_json, open_utf8
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS, budget_chunks
 
 
 class PythonDependencyResolver:
@@ -226,8 +227,14 @@ class PythonDependencyResolver:
         return dependencies
 
 
-def enhance_dataset(dataset_path: str, repo_path: str, output_path: str = None):
-    """Enhance a dataset with resolved dependencies."""
+def enhance_dataset(dataset_path: str, repo_path: str, output_path: str = None,
+                    max_enhanced_chars: int = DEFAULT_MAX_ENHANCED_CODE_CHARS):
+    """Enhance a dataset with resolved dependencies.
+
+    #721: the combined code is assembled within the per-unit budget (the same
+    selection as every other inliner; 0 or a negative value disables it), with
+    the truncation marker appended when dependency parts are omitted.
+    """
     dataset = read_json(dataset_path)
     resolver = PythonDependencyResolver(repo_path)
 
@@ -244,15 +251,24 @@ def enhance_dataset(dataset_path: str, repo_path: str, output_path: str = None):
             # Update unit with dependencies
             unit['code']['dependencies'] = dependencies
 
-            # Create combined code with dependencies
-            files_included = [file_path_str]
-            combined_code = f"# File: {file_path_str}\n{primary_code}"
-
-            for dep in dependencies:
+            # Create combined code with dependencies within the per-unit budget
+            chunks = [(f"# File: {file_path_str}\n{primary_code}", file_path_str)]
+            seen_files = {file_path_str}
+            # #721: the resolver returns a set; sort so the budgeted selection
+            # (and the file list it produces) never depends on PYTHONHASHSEED
+            for dep in sorted(dependencies, key=lambda d: (str(d.get('origin', {}).get('file_path', '')), str(d.get('code', '')))):
                 dep_file = dep['origin'].get('file_path', '')
-                if dep_file and dep_file not in files_included:
+                if dep_file and dep_file not in seen_files:
+                    seen_files.add(dep_file)
+                    chunks.append((f"\n\n# File: {dep_file}\n{dep['code']}", dep_file))
+            result = budget_chunks(chunks, max_enhanced_chars, "\n\n")
+            files_included = []
+            for _, dep_file in result.included:
+                if dep_file not in files_included:
                     files_included.append(dep_file)
-                    combined_code += f"\n\n# File: {dep_file}\n{dep['code']}"
+            combined_code = "".join(text for text, _ in result.included)
+            if result.marker:
+                combined_code += result.marker
 
             unit['code']['primary_origin']['files_included'] = files_included
             unit['code']['combined_code'] = combined_code
@@ -273,15 +289,42 @@ def enhance_dataset(dataset_path: str, repo_path: str, output_path: str = None):
 
 def main():
     """Command line interface."""
-    if len(sys.argv) < 3:
-        print("Usage: python dataset_enhancer.py <dataset_path> <repo_path> [output_path]")
+    positional = []
+    max_enhanced_chars = DEFAULT_MAX_ENHANCED_CODE_CHARS
+    argv = sys.argv[1:]
+    i = 0
+    while i < len(argv):
+        if argv[i] == '--max-enhanced-chars' or argv[i].startswith('--max-enhanced-chars='):
+            # both spellings, like argparse: `--max-enhanced-chars 500` and
+            # `--max-enhanced-chars=500`
+            value = argv[i][len('--max-enhanced-chars='):] if '=' in argv[i] else None
+            if value is None:
+                if i + 1 >= len(argv):
+                    print("--max-enhanced-chars requires an integer (0 disables the budget)")
+                    sys.exit(2)
+                value = argv[i + 1]
+                i += 1
+            try:
+                max_enhanced_chars = int(value)
+            except ValueError:
+                print("--max-enhanced-chars requires an integer (0 disables the budget)")
+                sys.exit(2)
+            i += 1
+            continue
+        if argv[i].startswith('--'):
+            print(f"Unknown option: {argv[i]}")
+            sys.exit(2)
+        positional.append(argv[i])
+        i += 1
+    if len(positional) < 2:
+        print("Usage: python dataset_enhancer.py <dataset_path> <repo_path> [output_path] [--max-enhanced-chars N]")
         sys.exit(1)
 
-    dataset_path = sys.argv[1]
-    repo_path = sys.argv[2]
-    output_path = sys.argv[3] if len(sys.argv) > 3 else None
+    dataset_path = positional[0]
+    repo_path = positional[1]
+    output_path = positional[2] if len(positional) > 2 else None
 
-    enhance_dataset(dataset_path, repo_path, output_path)
+    enhance_dataset(dataset_path, repo_path, output_path, max_enhanced_chars)
 
 
 if __name__ == "__main__":
