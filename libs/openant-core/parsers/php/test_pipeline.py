@@ -80,8 +80,8 @@ class PHPPipelineTest:
         processing_level: ProcessingLevel = ProcessingLevel.ALL,
         skip_tests: bool = False,
         depth: int = 3,
-        name: str = None,        max_enhanced_chars: int = DEFAULT_MAX_ENHANCED_CODE_CHARS,
-
+        name: str = None,
+        max_enhanced_chars: int = DEFAULT_MAX_ENHANCED_CODE_CHARS,
         library_mode: bool = False
     ):
         self.repo_path = os.path.abspath(repo_path)
@@ -116,6 +116,14 @@ class PHPPipelineTest:
             'processing_level': processing_level.value,
             'stages': {}
         }
+
+    def _unit_generator_options(self) -> dict:
+        """The options the unit generator is built with (one builder, so the
+        budget's reach from the CLI to the generator is testable directly)."""
+        opts = {'max_depth': self.depth, 'max_enhanced_chars': self.max_enhanced_chars}
+        if self.dataset_name:
+            opts['dataset_name'] = self.dataset_name
+        return opts
 
     def setup(self):
         """Create output directory."""
@@ -174,11 +182,7 @@ class PHPPipelineTest:
 
             # Stage 4: Generate units
             print("  [4/4] Generating dataset units...")
-            gen_options = {'max_depth': self.depth}
-            gen_options['max_enhanced_chars'] = self.max_enhanced_chars
-            if self.dataset_name:
-                gen_options['dataset_name'] = self.dataset_name
-            generator = UnitGenerator(graph_result, gen_options)
+            generator = UnitGenerator(graph_result, self._unit_generator_options())
             dataset = generator.generate_units()
             unit_count = dataset['statistics']['total_units']
             print(f"         Generated {unit_count} units")

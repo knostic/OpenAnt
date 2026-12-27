@@ -487,23 +487,28 @@ PIPELINE_CLASSES = {
 }
 
 
-@pytest.mark.parametrize("lang", sorted(PIPELINE_CLASSES))
+@pytest.mark.parametrize("lang", ["c", "php", "ruby"])
 def test_every_pipeline_class_carries_the_budget_option_to_its_generator(lang):
-    """The class-based pipelines: the option is stored on the pipeline and
-    reaches the unit generator's options (the param / __init__ / opts hunks)."""
+    """The in-process class pipelines: the option is stored on the pipeline and
+    reaches the unit generator's options through the one builder (the param /
+    __init__ / builder hunks). The Go and JavaScript pipelines invoke a binary
+    and a script, so their reach is the command line they build (pinned on the
+    source below)."""
     module_name, cls_name = PIPELINE_CLASSES[lang]
     # the pipeline modules import their siblings by bare name (they run as
     # scripts from their own directory), so the construction is driven from
     # that directory
     import os as _os
     lang_dir = _CORE_ROOT / "parsers" / lang
-    driver = (f"import sys; sys.path.insert(0, {json.dumps(str(lang_dir))}); sys.path.insert(0, {json.dumps(str(_CORE_ROOT))});"
-              f"from test_pipeline import {cls_name}; p = {cls_name}('/tmp/issue721-nonexistent-repo', max_enhanced_chars=123);"
-              "print(p.max_enhanced_chars)")
+    driver = (f"import sys, json; sys.path.insert(0, {json.dumps(str(lang_dir))}); sys.path.insert(0, {json.dumps(str(_CORE_ROOT))});"
+              f"from test_pipeline import {cls_name}; p = {cls_name}('/tmp/issue721-nonexistent-repo', max_enhanced_chars=123, name='ds');"
+              "print(json.dumps(p._unit_generator_options()))")
     proc = subprocess.run([sys.executable, "-c", driver], capture_output=True, text=True, timeout=120,
                           cwd=str(lang_dir), env=dict(_os.environ, PYTHONPATH=str(_CORE_ROOT)))
     assert proc.returncode == 0, (lang, proc.stderr[-400:])
-    assert proc.stdout.strip() == "123", lang
+    opts = json.loads(proc.stdout)
+    # the behavioural reach: the option the unit generator is BUILT with
+    assert opts["max_enhanced_chars"] == 123 and opts["dataset_name"] == "ds", (lang, opts)
 
 
 @pytest.mark.parametrize("entry", [
@@ -816,15 +821,12 @@ def test_the_help_text_names_the_unit(entry):
 
 # --- the reader reach of the wiring (the C4 chain's two green reverts) -------
 
-@pytest.mark.parametrize("entry, needle", [
-    ("parsers/c/test_pipeline.py", "opts['max_enhanced_chars'] = self.max_enhanced_chars"),
-    ("parsers/php/test_pipeline.py", "gen_options['max_enhanced_chars'] = self.max_enhanced_chars"),
-    ("parsers/ruby/test_pipeline.py", "gen_options['max_enhanced_chars'] = self.max_enhanced_chars"),
-])
-def test_the_class_pipelines_put_the_budget_into_the_generator_options(entry, needle):
-    """The stored option reaches the unit generator's options dict (the one-line
-    wiring hunk's kill: its revert leaves the generator on the default)."""
-    assert needle in (_CORE_ROOT / entry).read_text(), entry
+@pytest.mark.parametrize("entry", ["parsers/c/test_pipeline.py", "parsers/php/test_pipeline.py", "parsers/ruby/test_pipeline.py"])
+def test_the_class_pipelines_build_the_generator_through_the_options_builder(entry):
+    """The unit generator is built through the one options builder (a source pin
+    on the call; the builder's output is asserted behaviourally above)."""
+    source = (_CORE_ROOT / entry).read_text()
+    assert "UnitGenerator(graph_result, self._unit_generator_options())" in source, entry
 
 
 def test_the_go_usage_text_names_the_flag():
