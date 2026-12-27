@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -132,5 +135,67 @@ func TestIssue721TruncateRunesLinear(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("truncateRunes is not linear: %v for a 2 MB prefix cut", elapsed)
+	}
+}
+
+// #721: the binary's plumbing end to end — the flag reaches the generator
+// through runFullPipeline (the `all` command's path) and the budget is applied
+// to the emitted dataset.
+func TestIssue721FullPipelineHonorsTheBudget(t *testing.T) {
+	dir := t.TempDir()
+	module := dir + "/mod"
+	if err := os.MkdirAll(module, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := ""
+	for i := 0; i < 10; i++ {
+		body += fmt.Sprintf("func Dep%d() int {\n\treturn %d // %s\n}\n\n", i, i, strings.Repeat("x", 300))
+	}
+	calls := ""
+	for i := 0; i < 10; i++ {
+		calls += fmt.Sprintf("\tsum += pkg.Dep%d()\n", i)
+	}
+	if err := os.MkdirAll(filepath.Join(module, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"go.mod":      "module example.com/budget\n\ngo 1.21\n",
+		"pkg/deps.go": "package pkg\n\n" + body,
+	}
+	if err := os.WriteFile(filepath.Join(module, "pkg", "deps.go"), []byte(files["pkg/deps.go"]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte(files["go.mod"]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := "package main\n\nimport \"example.com/budget/pkg\"\n\nfunc f() int {\n\tsum := 0\n" + calls + "\treturn sum\n}\n\nfunc main() { _ = f() }\n"
+	if err := os.WriteFile(filepath.Join(module, "main.go"), []byte(mainSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dataset, err := runFullPipeline(module, false, 3, 600)
+	if err != nil {
+		t.Fatalf("pipeline failed: %v", err)
+	}
+	budgeted := 0
+	for _, unit := range dataset.Units {
+		if strings.Contains(unit.Code.PrimaryCode, "(#721)]") {
+			budgeted++
+			if len(unit.Code.PrimaryCode) > 600+len(FileBoundary)+160 {
+				t.Fatalf("a budgeted unit exceeded the bound: %d", len(unit.Code.PrimaryCode))
+			}
+		}
+	}
+	if budgeted == 0 {
+		t.Fatalf("no unit was budgeted under a 600-char budget - the flag does not reach the generator")
+	}
+	// and with the budget disabled the same module assembles everything
+	full, err := runFullPipeline(module, false, 3, 0)
+	if err != nil {
+		t.Fatalf("pipeline (unbudgeted) failed: %v", err)
+	}
+	for _, unit := range full.Units {
+		if strings.Contains(unit.Code.PrimaryCode, "#721") {
+			t.Fatalf("a zero budget must disable the cap")
+		}
 	}
 }

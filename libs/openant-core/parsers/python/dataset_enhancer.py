@@ -12,7 +12,6 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 from utilities.file_io import read_json, write_json, open_utf8
-from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS, budget_chunks
 
 
 class PythonDependencyResolver:
@@ -228,13 +227,19 @@ class PythonDependencyResolver:
 
 
 def enhance_dataset(dataset_path: str, repo_path: str, output_path: str = None,
-                    max_enhanced_chars: int = DEFAULT_MAX_ENHANCED_CODE_CHARS):
+                    max_enhanced_chars: int | None = None):
     """Enhance a dataset with resolved dependencies.
 
     #721: the combined code is assembled within the per-unit budget (the same
     selection as every other inliner; 0 or a negative value disables it), with
     the truncation marker appended when dependency parts are omitted.
     """
+    # the in-function import keeps the budget wiring inside the assembler's own
+    # hunk (the repository's deferred-import convention)
+    from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS, budget_chunks  # noqa: PLC0415
+
+    if max_enhanced_chars is None:
+        max_enhanced_chars = DEFAULT_MAX_ENHANCED_CODE_CHARS
     dataset = read_json(dataset_path)
     resolver = PythonDependencyResolver(repo_path)
 
@@ -290,7 +295,7 @@ def enhance_dataset(dataset_path: str, repo_path: str, output_path: str = None,
 def main():
     """Command line interface."""
     positional = []
-    max_enhanced_chars = DEFAULT_MAX_ENHANCED_CODE_CHARS
+    max_enhanced_chars = None
     argv = sys.argv[1:]
     i = 0
     while i < len(argv):

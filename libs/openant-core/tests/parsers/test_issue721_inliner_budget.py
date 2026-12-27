@@ -454,6 +454,9 @@ def test_the_go_binary_exposes_the_budget_flag():
     # Go's flag package prints flags with a single dash, the usage to stderr,
     # and exits 2 on -h
     assert "-max-enhanced-chars" in proc.stdout + proc.stderr, proc.stdout + proc.stderr
+    # the generate command registers the flag too
+    proc_g = subprocess.run([str(binary), "generate", "-h"], capture_output=True, text=True, timeout=120)
+    assert "-max-enhanced-chars" in proc_g.stdout + proc_g.stderr, proc_g.stdout + proc_g.stderr
 
 
 def test_the_c_standalone_cli_budgets_the_assembly_end_to_end(tmp_path):
@@ -854,3 +857,61 @@ def test_the_go_usage_text_names_the_flag():
     """The Go binary's usage block documents the flag (the usage hunk's kill)."""
     source = (_CORE_ROOT / "parsers" / "go" / "go_parser" / "main.go").read_text()
     assert "--max-enhanced-chars  Per-unit code-point budget" in source
+
+
+def _write_cross_package_module(module):
+    """A Go module whose main function calls ten exported functions in a
+    sub-package (the call graph resolves cross-package calls; same-file calls
+    to unexported helpers are not edges the generator inlines)."""
+    (module / "go.mod").write_text("module example.com/budget\n\ngo 1.21\n")
+    (module / "pkg").mkdir()
+    (module / "pkg" / "deps.go").write_text("package pkg\n\n" + "".join("func Dep%d() int {\n\treturn %d // %s\n}\n\n" % (i, i, "x" * 300) for i in range(10)))
+    (module / "main.go").write_text("package main\n\nimport \"example.com/budget/pkg\"\n\nfunc f() int {\n\tsum := 0\n" + "".join(f"\tsum += pkg.Dep{i}()\n" for i in range(10)) + "\treturn sum\n}\n\nfunc main() { _ = f() }\n")
+
+
+def test_the_go_all_command_applies_the_flag_to_the_emitted_dataset(tmp_path):
+    """The binary's `all` command end to end: -max-enhanced-chars reaches the
+    generator through the command's own plumbing (the Python test rebuilds the
+    binary from the tree under test, so a disconnected flag is caught here)."""
+    import shutil as _shutil
+    if not _shutil.which("go"):
+        pytest.skip("go is required to build the Go parser")
+    module = tmp_path / "mod"
+    module.mkdir()
+    (module / "go.mod").write_text("module example.com/budget\n\ngo 1.21\n")
+    _write_cross_package_module(module)
+    binary = tmp_path / "go_parser"
+    subprocess.run(["go", "build", "-o", str(binary), "."], cwd=str(_CORE_ROOT / "parsers" / "go" / "go_parser"), check=True, capture_output=True)
+    out = tmp_path / "dataset.json"
+    proc = subprocess.run([str(binary), "all", "-max-enhanced-chars", "600", "--output", str(out), str(module)], capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, proc.stderr[-600:]
+    dataset = json.loads(out.read_text())
+    units = dataset["units"] if isinstance(dataset, dict) else dataset
+    budgeted = [u for u in units if "(#721)]" in u["code"]["primary_code"]]
+    assert budgeted, "the flag did not reach the generator through the all command"
+    for u in budgeted:
+        assert len(u["code"]["primary_code"]) <= 600 + 60 + 160
+
+
+
+def test_the_go_generate_command_applies_the_flag_to_the_emitted_dataset(tmp_path):
+    """The binary's `generate` command end to end (its own generator call): the
+    flag reaches the generator through the generate path as well."""
+    import shutil as _shutil
+    if not _shutil.which("go"):
+        pytest.skip("go is required to build the Go parser")
+    module = tmp_path / "mod"
+    module.mkdir()
+    (module / "go.mod").write_text("module example.com/budget\n\ngo 1.21\n")
+    _write_cross_package_module(module)
+    binary = tmp_path / "go_parser"
+    subprocess.run(["go", "build", "-o", str(binary), "."], cwd=str(_CORE_ROOT / "parsers" / "go" / "go_parser"), check=True, capture_output=True)
+    out = tmp_path / "dataset.json"
+    proc = subprocess.run([str(binary), "generate", "-max-enhanced-chars", "600", "--output", str(out), str(module)], capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, proc.stderr[-600:]
+    dataset = json.loads(out.read_text())
+    units = dataset["units"] if isinstance(dataset, dict) else dataset
+    budgeted = [u for u in units if "(#721)]" in u["code"]["primary_code"]]
+    assert budgeted, "the flag did not reach the generator through the generate command"
+    for u in budgeted:
+        assert len(u["code"]["primary_code"]) <= 600 + 60 + 160
