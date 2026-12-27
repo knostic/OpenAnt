@@ -127,7 +127,7 @@ def test_the_real_verifier_sends_the_unknown_target_persona_without_context():
     from utilities.finding_verifier import FindingVerifier
     from utilities.llm import PhaseBinding
     from utilities.llm_client import reset_warning_state
-    from prompts.verification_prompts import PERSONA_BROWSER_ONLY, PERSONA_NO_CONTEXT
+    from prompts.verification_prompts import PERSONA_BROWSER_ONLY
 
     reset_warning_state()
     adapter = _FinishAdapter()
@@ -140,9 +140,13 @@ def test_the_real_verifier_sends_the_unknown_target_persona_without_context():
     reset_warning_state()
     assert adapter.seen_messages, "the verifier never called the model"
     sent = _first_user_text(adapter.seen_messages[0])
+    # the issue's own falsifier first, on the bytes the model receives: the
+    # browser persona and the local-access rule are gone (assertion-red at
+    # the pre-fix base, where the verifier sends both)
+    assert PERSONA_BROWSER_ONLY not in sent, "the browser-only persona reached the model on a context-less scan"
+    assert CLI_RULE not in sent, "the local-access rejection rule reached the model on a context-less scan"
+    from prompts.verification_prompts import PERSONA_NO_CONTEXT  # noqa: PLC0415
     assert PERSONA_NO_CONTEXT in sent
-    assert PERSONA_BROWSER_ONLY not in sent
-    assert CLI_RULE not in sent
     assert result.agree is True and result.correct_finding == "vulnerable", (result.agree, result.correct_finding)
 
 
@@ -164,6 +168,24 @@ def test_the_checkpoint_identity_moves_with_the_no_context_persona(monkeypatch):
     before = identity()
     monkeypatch.setattr(vp, "PERSONA_NO_CONTEXT", vp.PERSONA_NO_CONTEXT + "\n# mutated")
     assert identity() != before, "a wording change in the None arm must re-pay verify"
+
+
+def test_the_no_context_persona_keeps_its_substance():
+    """The content of the new persona, not merely the symbol: a constant that
+    only says UNKNOWN would pass every presence check while telling the model
+    nothing about reachability or local input."""
+    from prompts.verification_prompts import PERSONA_NO_CONTEXT, get_verification_prompt
+    out = get_verification_prompt(CODE, "vulnerable", "local syslog message",
+                                  "a local process writes the message", app_context=None)
+    for sentence in (
+        "Do NOT assume a web application",
+        "Reason about reachability from the code itself",
+        "requires local input to a library, a CLI tool or a daemon IS in scope",
+        "judge it on the code's evidence, not on the attacker's position",
+    ):
+        assert sentence in PERSONA_NO_CONTEXT, sentence
+        assert sentence in out, sentence
+    assert "browser and nothing else" not in out
 
 
 def test_the_system_prompt_for_no_context_is_unchanged():
