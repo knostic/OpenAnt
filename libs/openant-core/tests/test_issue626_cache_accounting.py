@@ -261,7 +261,10 @@ def test_every_cache_rated_record_is_pinned():
     """The #690 census pin as widened by #648: EVERY cache-rated record
     enumerated (the census re-derived by execution on the records tree,
     2026-10-21: 19 anthropic + 11 bedrock + 9 openai + 4 google
-    + 21 openrouter = 64, the z-ai pair still UNRATED-with-reason — their
+    + 21 openrouter = 64, the z-ai pair still UNRATED-with-reason; the
+    anthropic 2.25.0 census of 2026-12-27 takes anthropic 19 -> 23 (the
+    5.6/5.2-generation records claude-opus-5-6, claude-sonnet-5-6,
+    claude-fable-5-2, claude-mythos-5-2) and this census 64 -> 68 — their
     shipped base prices diverge from the route listing. #648 takes
     anthropic 10 -> 19: the five 4.5-generation records, claude-opus-4-6
     which gains a cache block with its status flip, and the three
@@ -297,11 +300,13 @@ def test_every_cache_rated_record_is_pinned():
         "anthropic/claude-sonnet-5",
         "claude-fable-5",
         "claude-fable-5-1",
+        "claude-fable-5-2",
         "claude-haiku-4-5",
         "claude-haiku-4-5-20251001",
         "claude-haiku-5-5",
         "claude-mythos-5",
         "claude-mythos-5-1",
+        "claude-mythos-5-2",
         "claude-opus-4-5",
         "claude-opus-4-5-20251101",
         "claude-opus-4-6",
@@ -309,11 +314,13 @@ def test_every_cache_rated_record_is_pinned():
         "claude-opus-4-8",
         "claude-opus-5",
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-sonnet-4-5",
         "claude-sonnet-4-5-20250929",
         "claude-sonnet-4-6",
         "claude-sonnet-5",
         "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
         "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
         "gemini-2.5-pro",
