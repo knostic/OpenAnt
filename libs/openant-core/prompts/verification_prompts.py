@@ -528,8 +528,7 @@ Context:
     # rule was noise.
     local_access_rule = (
         ""
-        if (app_context is None
-             or (app_context is not None and app_context.has_threat_model()))
+        if (app_context is None or app_context.has_threat_model())
         else ("\n- If this is a web application and the attack requires "
               "operator-local access a browser user cannot reach, it is NOT a vulnerability."
               if (app_context.suppress_local_only()
