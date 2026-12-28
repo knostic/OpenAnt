@@ -33,23 +33,27 @@
 #         channel history are in git.
 #   sha256: 9c146ec362d03090688714f48f0241b4262ea6b19c819bbe020c75a6526d477e
 #
-# chart-4.6.1.umd.min.js
-#   source: https://cdn.jsdelivr.net/npm/chart.js@4.6.1/dist/chart.umd.min.js
-#   npm anchor: registry.npmjs.org/chart.js/-/chart.js-4.6.1.tgz
-#     dist.integrity: sha512-hJyniucsFmq//EvXYvJ6c6mahPoI3kaxdjVH8awTaJ/fDNWeSqqqArixMJWkWNN6fcYvPU3HneSANFNYtRi61g==
-#     dist.shasum (sha1): 40a924bc0b92544ed66fa3f4873981152fc62c52
+# chart-4.6.4.umd.min.js
+#   source: https://cdn.jsdelivr.net/npm/chart.js@4.6.4/dist/chart.umd.min.js
+#   npm anchor: registry.npmjs.org/chart.js/-/chart.js-4.6.4.tgz
+#     dist.integrity: sha512-gY/VvLgTTN1lLn3CPDjkaNp3SGj8rYbE0mQy3DAGJO4Gi8wyRz3045j8srUntjZpJCwErHBJ/bww1X9OGnZdAQ==
+#     dist.shasum (sha1): 93ff37901c9bb94580dfbbc9d1b029146dd83099
 #     (the fetched tarball hashes to BOTH published values; its inner
 #      dist/chart.umd.min.js — the path npm's own jsdelivr/unpkg fields name —
 #      is the bytes below, and the jsdelivr CDN copy is byte-identical to the
-#      tarball's; both verified 2026-10-23)
-#   sha256: 87364cc2b2a76a6684929e7d6b80b18a897794db38400caff1fcf1791c6925d2
-#   bump note (#856): renovate's chart.js manager is a NOTIFIER, not a fixer —
+#      tarball's; both verified 2026-12-28)
+#   sha256: 372b48e7d4d88925b6209150e6089664f6fa8665bddf265d9996498c4d9f1f2f
+#   bump note (#891): renovate's chart.js manager is a NOTIFIER, not a fixer —
 #     its branch rewrote the name literals and left the blob and this record
-#     behind, by design (see renovate.json). This section, the blob and the
+#     behind, by design (see renovate.json). PR #891 did exactly that again:
+#     every reference moved to 4.6.4 while the 4.6.1 blob stayed, so
+#     `go:embed vendor/chart-4.6.4.umd.min.js` matched no file and the Go
+#     build failed on all three OSes (it also carried the 4.6.1 digest
+#     forward under the 4.6.4 name). This section, the blob and the
 #     report_vendor_test.go pin were produced by the manual #332 recipe. The
-#     4.5.1 blob was DELETED by this bump (its bytes and sha256
-#     48444a82d4edcb5bec0f1965faacdde18d9c17db3063d042abada2f705c9f54a are in
-#     git), the same way the tailwindcss-3.4.17.js blob was retired above.
+#     4.6.1 blob was DELETED by this bump (its bytes and sha256
+#     87364cc2b2a76a6684929e7d6b80b18a897794db38400caff1fcf1791c6925d2 are in
+#     git), the same way the 4.5.1 blob was retired before it.
 #     Re-justified on these bytes at vendoring time, not assumed: 0 matches for
 #     `new Function(`/`eval(` (the #578-A CSP no-unsafe-eval premise) and 0 for
 #     the four html/template breakout tokens.
