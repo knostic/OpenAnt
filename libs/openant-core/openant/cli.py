@@ -285,6 +285,75 @@ def _step_report_rows(step_reports: list[dict],
     return rows
 
 
+def _mark_dt_bridge_failure(rows: list[dict], reasons: list[str]) -> list[dict]:
+    """#888 F1: the dynamic-test BRIDGE drop gets an artifact marker.
+
+    #714 wrapped `cmd_report_data`'s two dt-bridge reads
+    (dynamic_test_results.json + pipeline_output.json) — which were BARE —
+    in `except Exception`, so an OPTIONAL bridge can no longer kill the
+    HTML deliverable. Right call, but on these two sites the widening
+    newly swallows `JSONDecodeError`/`OSError` too, and TRUNCATION is the
+    reachable class for dynamic_test_results.json: utilities/dynamic_tester
+    writes it NON-atomically (open_utf8 + json.dump, not write_json), so a
+    SIGKILL/OOM/disk-full mid-write leaves a truncated file (its
+    ensure_ascii=False makes a bad byte the unreachable class instead).
+    Base failed loudly (rc=2); the degrade alone returned rc=0 with
+    `dynamic_test_status: ""` on every finding — indistinguishable from
+    "dynamic tests never ran" — beside a `dynamic-test / $0.50 / success`
+    step row, with no key anywhere in report_data recording the drop. That
+    is the artifact contradiction the #216/#605 marker doctrine forbids:
+    an incomplete step never renders as a plain "$0.50 / success".
+
+    So the degrade STAYS and stops being silent. The `dynamic-test` row
+    degrades to `partial` and names the unreadable file in `errors` — the
+    #305 degradation channel the HTML status cell (StatusColor's orange
+    `partial` arm) and sarif.go already read, so `executionSuccessful`
+    goes false and the reason rides a notification: no new Go field, no
+    new template, no new schema key. `error_count` is deliberately NOT
+    touched — it counts UNIT errors, and a sidecar read failure is not
+    one; inflating it would fabricate a count.
+
+    PRESENT-ONLY, the #700 convention: with no reasons the rows are
+    returned untouched, so a clean run's payload stays byte-identical, and
+    a GENUINELY ABSENT sidecar (the bridge simply never applied) records
+    nothing. When the dt step's own report never landed — the SIGKILL
+    shape proper, where the non-atomic write dies inside `step_context`
+    before it is written — the row is synthesised as `partial` with no
+    fabricated cost or duration, rather than letting the drop go
+    unrecorded for want of a row to mark.
+    """
+    if not reasons:
+        return rows
+    already_degraded = ("error", "partial", "interrupted")
+    marked = False
+    for row in rows:
+        if row.get("step") != "dynamic-test":
+            continue
+        marked = True
+        if row.get("status") not in already_degraded:
+            row["status"] = "partial"
+        # FIRST, then the step's own errors, under the same 5-entry cap the
+        # projection applies (a pathological step must not balloon the
+        # report payload): a step already carrying five unit errors must
+        # not push the bridge reason out of the artifact.
+        row["errors"] = (
+            list(reasons) + [str(e) for e in (row.get("errors") or [])])[:5]
+    if not marked:
+        rows.append({
+            "step": "dynamic-test",
+            # no cost or duration is attributed to a step whose own report
+            # never landed — "-" is the projection's own unknown marker
+            "duration": "-",
+            "cost": "-",
+            "status": "partial",
+            "timestamp": "",
+            "error_count": 0,
+            "errors": list(reasons)[:5],
+            "skipped_reason": "",
+        })
+    return rows
+
+
 def _load_step_reports(directory: str) -> list[dict]:
     """Load all {step}.report.json files from a directory.
 
@@ -1316,6 +1385,11 @@ def cmd_report_data(args):
             # Bridge by reconstructing route_key = location.file + ":" + location.function
             # (location.function is the bare name; file+":"+function == route_key, D3b).
             dt_by_route_key = {}
+            # #888 F1: the bridge's read/shape failures, collected so the
+            # drop reaches the ARTIFACT and not only stderr (the WARNING is
+            # streamed by the Go wrapper but does not survive into the
+            # report a CI consumer keeps). Empty on every clean run.
+            dt_bridge_errors: list[str] = []
             dt_path = os.path.join(results_dir, "dynamic_test_results.json")
             po_path = os.path.join(results_dir, "pipeline_output.json")
             if os.path.exists(dt_path) and os.path.exists(po_path):
@@ -1329,6 +1403,9 @@ def cmd_report_data(args):
                     dt_data = read_json(dt_path)
                     if not isinstance(dt_data, dict):
                         dt_data = None
+                        dt_bridge_errors.append(
+                            "dynamic_test_results.json is not a JSON object: "
+                            "the dynamic-test bridge was dropped")
                     else:
                         # fa17 TRUST BOUNDARY: dynamic_test_results.json is a
                         # separate model-supplied schema; normalize its
@@ -1338,10 +1415,15 @@ def cmd_report_data(args):
                     print(f"WARNING: could not read {dt_path}: {e}",
                           file=sys.stderr)
                     dt_data = None
+                    dt_bridge_errors.append(
+                        f"dynamic_test_results.json unreadable: {e}"[:300])
                 try:
                     po_data = read_json(po_path)
                     if not isinstance(po_data, dict):
                         po_data = None
+                        dt_bridge_errors.append(
+                            "pipeline_output.json is not a JSON object: "
+                            "the dynamic-test bridge was dropped")
                     elif "findings" in po_data:
                         # fa18 TRUST BOUNDARY: normalize model `findings`
                         # from pipeline_output.json to dicts-only at load
@@ -1352,6 +1434,8 @@ def cmd_report_data(args):
                     print(f"WARNING: could not read {po_path}: {e}",
                           file=sys.stderr)
                     po_data = None
+                    dt_bridge_errors.append(
+                        f"pipeline_output.json unreadable: {e}"[:300])
                 if dt_data and po_data:
                     # Map VULN-ID → route_key from pipeline_output
                     vuln_id_to_route = {}
@@ -1675,6 +1759,11 @@ Format your response as HTML (use <h3>, <p>, <ul>, <li>, <strong> tags). Do not 
 
             # Sort by timestamp
             step_reports_data.sort(key=lambda s: s.get("timestamp", ""))
+
+            # #888 F1: a dt-bridge read/shape failure marks the dynamic-test
+            # row (present-only; applied AFTER the sort so a synthesised row
+            # lands last instead of sorting first on its empty timestamp).
+            _mark_dt_bridge_failure(step_reports_data, dt_bridge_errors)
 
             # --- Category descriptions (static) ---
             categories = [
