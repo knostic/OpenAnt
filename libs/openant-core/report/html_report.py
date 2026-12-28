@@ -25,12 +25,14 @@ Example:
 
 import argparse
 import json
+import sys
 import html
 import os
 from datetime import datetime
 
 from dotenv import load_dotenv
 from core.verdict_taxonomy import fold_legacy_finding, FINDING_VERDICT_ORDER, ERROR_VERDICT
+from core.analysis_core import split_unit_id
 from utilities.file_io import normalize_results, read_json
 from utilities.llm import (
     build_phase_registry,
@@ -52,10 +54,9 @@ def load_json(path: str) -> dict:
 
 
 def extract_file(unit_id: str) -> str:
-    """Extract file path from unit ID."""
-    if ':' in unit_id:
-        return unit_id.rsplit(':', 1)[0]
-    return unit_id
+    """Extract file path from unit ID (#719: the FIRST colon — the
+    unit_generator's contract; the function part may carry colons)."""
+    return split_unit_id(unit_id)[0]
 
 
 def _display_verdict(verdict: str) -> str:
@@ -98,7 +99,12 @@ def _load_pipeline_metadata(experiment_path: str) -> tuple[dict | None, dict | N
         return None, None
     try:
         data = read_json(candidate)
-    except (json.JSONDecodeError, OSError):
+    except Exception as e:
+        # #714 (#257's pattern, the csv twin's sibling): same optional
+        # pipeline_output.json read — degrade to (None, None), never die
+        print(f"WARNING: could not read {candidate}: {e}", file=sys.stderr)
+        return None, None
+    if not isinstance(data, dict):
         return None, None
     return data.get("repository"), data.get("diff")
 
@@ -381,6 +387,12 @@ def generate_html_report(
         # Collect finding data
         findings_data.append({
             'file': file_path,
+            # #719 (the r3-F1 catch): the template reads f['function'] —
+            # this builder (the report's OWN findings_data, not the
+            # prepare_findings_summary one the D5 fix first edited) must
+            # carry it too, or every report with a finding crashes
+            # KeyError 'function'
+            'function': split_unit_id(route_key)[1] if ':' in route_key else route_key,
             'unit_id': route_key,
             'verdict': verdict,
             'priority': get_verdict_priority(verdict),
@@ -422,7 +434,7 @@ def generate_html_report(
         <tr>
             <td><span class="verdict-badge" style="background-color: {f['color']}">{html.escape(f['verdict'])}</span></td>
             <td><code>{html.escape(f['file'])}</code></td>
-            <td title="{html.escape(f['unit_id'])}">{html.escape(f['unit_id'].split(':')[-1] if ':' in f['unit_id'] else f['unit_id'])}</td>
+            <td title="{html.escape(f['unit_id'])}">{html.escape(f['function'])}</td>
             <td>{f['attack_vector'] or '-'}</td>
             <td class="truncate">{f['justification']}</td>
         </tr>
