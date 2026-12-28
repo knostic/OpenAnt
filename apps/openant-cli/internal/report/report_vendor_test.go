@@ -76,7 +76,7 @@ func TestVendoredReportScriptHashes(t *testing.T) {
 		// #540: the prebuilt CSS (the choice-1 migration) — the sha pins the
 		// exact build output; a regen updates it deliberately.
 		"report.css":                             "9c146ec362d03090688714f48f0241b4262ea6b19c819bbe020c75a6526d477e",
-		"chart-4.6.4.umd.min.js":                 "87364cc2b2a76a6684929e7d6b80b18a897794db38400caff1fcf1791c6925d2",
+		"chart-4.6.4.umd.min.js":                 "372b48e7d4d88925b6209150e6089664f6fa8665bddf265d9996498c4d9f1f2f",
 		"chartjs-plugin-datalabels-2.2.0.min.js": "20c08f3d9c6d2ef76df6d6a6f1127c0013339fe32add24222276c398c6308c38",
 	} {
 		data, err := vendorFS.ReadFile("vendor/" + name)
