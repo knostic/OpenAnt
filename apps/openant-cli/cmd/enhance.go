@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/knostic/open-ant-cli/internal/checkpoint"
+	"github.com/knostic/open-ant-cli/internal/git"
 	"github.com/knostic/open-ant-cli/internal/output"
 	"github.com/knostic/open-ant-cli/internal/python"
 	"github.com/spf13/cobra"
@@ -86,6 +87,33 @@ func runEnhance(cmd *cobra.Command, args []string) {
 		}
 	}
 
+	// #665 cycle 3's F2 lesson, applied here: the API key is resolved
+	// BEFORE the PR fetch below. requireAPIKey() os.Exit(2)s, and it was
+	// previously evaluated as an ARGUMENT to python.Invoke — after the
+	// fetch, before any cleanup — which would strand a full PR checkout in
+	// $TMPDIR plus its ref and worktree entry. Positioned AFTER the
+	// checkpoint prompt so the pre-existing fail-fast order is unchanged.
+	apiKey := requireAPIKey()
+
+	// #665 Finding 1: on a project whose scan record names a PR, the
+	// engine must read the PR head in an ISOLATED worktree — never the
+	// user's BASE checkout, which the dataset does not describe. os.Exit
+	// bypasses defers, so the workspace cleanup is EXPLICIT at every exit
+	// arm from here down (a no-op unless this run fetched).
+	prTree, prwt, err := resolveStepRepoPath(ctx, cmd != nil && cmd.Flags().Changed("repo-path"))
+	if err != nil {
+		output.PrintError(err.Error())
+		os.Exit(2)
+	}
+	cleanupPR := func() {
+		if prwt.Worktree != "" {
+			git.CleanupPRWorktree(ctx.RepoPath, prwt.Worktree, prwt.Ref)
+		}
+	}
+	if prTree != "" {
+		enhanceRepoPath = prTree
+	}
+
 	pyArgs := []string{"enhance", datasetPath}
 	if enhanceOutput != "" {
 		pyArgs = append(pyArgs, "--output", enhanceOutput)
@@ -115,13 +143,15 @@ func runEnhance(cmd *cobra.Command, args []string) {
 		pyArgs = append(pyArgs, "--limit", fmt.Sprintf("%d", enhanceLimit))
 	}
 
-	result, err := python.Invoke(rt.Path, pyArgs, "", quiet, requireAPIKey(), nil)
+	result, err := python.Invoke(rt.Path, pyArgs, "", quiet, apiKey, nil)
 	if err != nil {
 		output.PrintError(err.Error())
+		cleanupPR()
 		os.Exit(2)
 	}
 
 	if result.Envelope.Status == "interrupted" {
+		cleanupPR()
 		os.Exit(130)
 	} else if jsonOutput {
 		output.PrintJSON(result.Envelope)
@@ -133,5 +163,6 @@ func runEnhance(cmd *cobra.Command, args []string) {
 		output.PrintErrors(result.Envelope.Errors)
 	}
 
+	cleanupPR()
 	os.Exit(result.ExitCode)
 }
