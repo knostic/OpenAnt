@@ -134,8 +134,9 @@ def test_family_map_distinguishes_every_convention():
 # carries. These rows close that gap.
 #
 # It is not hypothetical arithmetic: the shipped census has a documented
-# EXCEPTION PAIR (claude-fable-5-1 and claude-mythos-5-1 read at 0.025x, every
-# other anthropic record at 0.1x). An alias that landed on the wrong sibling
+# EXCEPTION PAIR (claude-fable-5-1 and claude-mythos-5-1 read at 0.025x, as do
+# their 5.2 successors; the direct-anthropic Opus/Sonnet 5.5/5.6 records at
+# 0.05x, every other anthropic record at 0.1x). An alias that landed on the wrong sibling
 # would misprice cached reads by 4x, silently and with cost_incomplete=False.
 # ---------------------------------------------------------------------------
 
@@ -295,9 +296,12 @@ def test_every_priced_spelling_carries_its_own_familys_cache_multiplier():
     # + 6 (#648's 5.5-generation keys: the three record ids claude-opus-5-5,
     # claude-sonnet-5-5 and claude-haiku-5-5, each plus its ONE dotted alias
     # spelling claude-opus-5.5 / claude-sonnet-5.5 / claude-haiku-5.5 —
-    # anthropic's map goes 25 -> 31) = 136, derived by running this very
+    # anthropic's map goes 25 -> 31) + 8 (the 5.6/5.2-generation keys:
+    # the four record ids claude-opus-5-6, claude-sonnet-5-6, claude-fable-5-2
+    # and claude-mythos-5-2, each plus its ONE dotted alias spelling —
+    # anthropic's map goes 31 -> 39) = 144, derived by running this very
     # census on the records tree, never transcribed.
-    assert checked == 136, f"expected 136 cache-carrying priced keys, got {checked}"
+    assert checked == 144, f"expected 144 cache-carrying priced keys, got {checked}"
 
 
 def test_the_documented_cache_exceptions_are_exactly_the_published_groups():
@@ -337,9 +341,14 @@ def test_the_documented_cache_exceptions_are_exactly_the_published_groups():
     # 1.25x (anthropic/bedrock/the openrouter claude+google routes at
     # their own published per-model prices)
     assert set(reads) == {0.1, 0.05, 0.025, 0.5, 0.25}, set(reads)
+    # the 5.2 successors join the pair at the same 0.025x (the pricing
+    # page's prompt-caching table lists Claude Fable 5.2 and Claude Mythos
+    # 5.2 at their own 0.025x multiplier, as their 5.1 predecessors do); no bedrock or
+    # openrouter sibling spelling exists for them in the registry.
     assert reads[0.025] == {
         "claude-fable-5-1", "claude-mythos-5-1",
         "anthropic.claude-fable-5-1", "anthropic/claude-fable-5.1",
+        "claude-fable-5-2", "claude-mythos-5-2",
     }, reads[0.025]
     # the 0.05x group: the direct-anthropic records only. Unlike the 0.025x
     # group there is no bedrock (``anthropic.``) or openrouter
@@ -347,8 +356,12 @@ def test_the_documented_cache_exceptions_are_exactly_the_published_groups():
     # the 5.5 generation yet — so this set is 2, not 4, and a bedrock or
     # openrouter 5.5 record arriving later MUST land here rather than
     # silently at 0.1x.
+    # the 5.6 successors join at the same 0.05x (the pricing page's
+    # prompt-caching table lists Claude Opus 5.6 with Claude Opus 5.5 and
+    # Claude Sonnet 5.6 with Claude Sonnet 5.5, each pair in one row).
     assert reads[0.05] == {
         "claude-opus-5-5", "claude-sonnet-5-5",
+        "claude-opus-5-6", "claude-sonnet-5-6",
     }, reads[0.05]
     assert reads[0.5] == {"gpt-4o", "gpt-4o-mini", "o1", "o3-mini",
                           "openai/gpt-4o", "openai/gpt-4o-mini",
