@@ -23,6 +23,8 @@ from typing import Any, Dict
 import sys
 from pathlib import Path
 
+from core.scan_census import (census_from_step_summary,
+                             format_census_human)
 from core.schemas import (
     ScanResult, AnalysisMetrics, StepReport, verify_step_summary,
     dynamic_test_step_summary,
@@ -1374,7 +1376,17 @@ def scan_repository(
             backoff_seconds=backoff_seconds,
         )
 
-        ctx.summary = {
+        # #718: the not-analyzed census rides the step summary (the
+        # step report JSON is what the Go HTML rows and the SARIF
+        # invocations read; PRESENT-ONLY — a fully-analyzed scan's
+        # summary stays byte-identical, the #602 contract)
+        # getattr: 13 existing test files stub run_analysis with
+        # duck-typed results that predate the field (the r1-F1 catch: the
+        # raw read broke 40 tests); the scanner's own convention for
+        # optional result fields
+        _na = getattr(analyze_result, "not_analyzed", None)
+        ctx.summary = {"not_analyzed": _na} if _na else {}
+        ctx.summary.update({
             "total_units": analyze_result.metrics.total,
             "analyzed": analyze_result.metrics.total - analyze_result.metrics.errors,
             # #285 (wave catch): the flat error_count the step-status
@@ -1390,7 +1402,7 @@ def scan_repository(
                 "safe": analyze_result.metrics.safe,
                 "errors": analyze_result.metrics.errors,
             },
-        }
+        })
         ctx.outputs = {"results_path": analyze_result.results_path}
 
     result.results_path = analyze_result.results_path
@@ -2212,6 +2224,16 @@ def _write_scan_report(
         _ic = (_sr.get("summary") or {}).get("incomplete_count")
         if isinstance(_ic, int) and _ic > 0:
             _steps_incomplete[str(_sr.get("step"))] = _ic
+    # #718 (the r1-F7 catch): the not-analyzed census for the AGGREGATE —
+    # the analyze step report's own census (the merged shape: the
+    # enhance-side inherited drops + the analyzer's own), validated by the
+    # reader so a hostile step summary never fabricates a count.
+    # Present-only: a fully-analyzed scan's scan.report.json stays
+    # byte-identical.
+    _scan_census = {}
+    for _sr in step_reports:
+        if str(_sr.get("step")) == "analyze":
+            _scan_census = census_from_step_summary(_sr.get("summary") or {})
     total_input = sum(
         sr.get("token_usage", {}).get("input_tokens", 0) for sr in step_reports
     )
@@ -2267,6 +2289,10 @@ def _write_scan_report(
             # for every consumer of the dict.
             **({"steps_incomplete": _steps_incomplete}
                if _steps_incomplete else {}),
+            # #718: the not-analyzed census on the aggregate (present-only)
+            **({"not_analyzed": _scan_census}
+               if _scan_census
+               else {}),
             # Multi-language coverage + which path supplied the security model.
             # Previously omitted here, so a merged/degraded scan and a
             # single-language clean one produced indistinguishable reports.
@@ -2438,6 +2464,23 @@ def _print_summary(result: ScanResult) -> None:
     print("SCAN COMPLETE", file=sys.stderr)
     print("=" * 60, file=sys.stderr)
     print(f"  Units analyzed: {result.metrics.total}", file=sys.stderr)
+    # #718 B1 (the PR#890 review catch): the not-analyzed census rides the
+    # line it qualifies. "Units analyzed: N" alone made a scan that dropped
+    # units (the diff filter, --limit truncation, the per-reason error
+    # buckets) read IDENTICAL to a scan of N units analyzed in full — the
+    # issue's own falsifier, on the surface it names first ("the scan
+    # status"). The counts are the ANALYZE step report's own census, read
+    # back through the validating reader (a hostile/hand-edited step
+    # summary never fabricates a count), and the wording is the human
+    # summary's. PRESENT-ONLY: a fully-analyzed scan prints no line, so a
+    # clean run's terminal output stays byte-identical (the #602 contract).
+    _census = {}
+    for _sr in (result.step_reports or []):
+        if isinstance(_sr, dict) and str(_sr.get("step")) == "analyze":
+            _census = census_from_step_summary(_sr.get("summary") or {})
+    _census_line = format_census_human(_census)
+    if _census_line:
+        print(f"  Not analyzed:   {_census_line}", file=sys.stderr)
     print(f"  Vulnerable:     {result.metrics.vulnerable}", file=sys.stderr)
     print(f"  Bypassable:     {result.metrics.bypassable}", file=sys.stderr)
     print(f"  Protected:      {result.metrics.protected}", file=sys.stderr)
