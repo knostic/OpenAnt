@@ -45,6 +45,17 @@ type issue665EngineRecord struct {
 	RepoPath        string `json:"repo_path"`
 	RepoIsUserClone bool   `json:"repo_is_user_clone"`
 	PRFilePresent   bool   `json:"pr_file_present"`
+	// #665 Finding 1 (PR-889): the --repo-path the run threaded. The
+	// scan/parse verbs take the tree POSITIONALLY; the source-reading step
+	// verbs (enhance, verify, dynamic-test) take a dataset positionally and
+	// name the tree with --repo-path, so that flag is the load-bearing
+	// witness for them. Empty for scan/parse (they emit no such flag).
+	RepoPathFlag string `json:"repo_path_flag"`
+	// #665 Finding 1 (PR-889): the HEAD of the tree the engine was
+	// handed, read DURING the run — the run sweeps its own workspace on
+	// the way out, so a post-hoc rev-parse from the test is impossible
+	// by design.
+	TreeHeadSHA string `json:"tree_head_sha"`
 	// #665 cycle 3 (the m10 catch): the --commit-sha the run threaded —
 	// the detection stamps must name the SCANNED tree (the PR head), and
 	// this field pins the threading end-to-end (detectedSHA from scanPath
@@ -73,18 +84,35 @@ func issue665FakePython(args []string) int {
 		repoPath := args[4]
 		userClone := os.Getenv("OPENANT_TEST_665_USERCLONE")
 		prFile := "b.txt" // the PR-7 head's committed file (issue665Env)
-		_, statErr := os.Stat(filepath.Join(repoPath, prFile))
 		commitSHA := ""
+		repoPathFlag := ""
 		for i, a := range args {
 			if a == "--commit-sha" && i+1 < len(args) {
 				commitSHA = args[i+1]
 			}
+			if a == "--repo-path" && i+1 < len(args) {
+				repoPathFlag = args[i+1]
+			}
+		}
+		// the TREE the verb actually handed the engine: the positional repo
+		// for scan/parse, the --repo-path flag for the step verbs. scan and
+		// parse emit no --repo-path, so this is identity for them.
+		tree := repoPath
+		if repoPathFlag != "" {
+			tree = repoPathFlag
+		}
+		_, statErr := os.Stat(filepath.Join(tree, prFile))
+		treeHead := ""
+		if out, rerr := exec.Command("git", "-C", tree, "rev-parse", "HEAD").Output(); rerr == nil {
+			treeHead = strings.TrimSpace(string(out))
 		}
 		rec := issue665EngineRecord{
 			Verb:            verb,
 			RepoPath:        repoPath,
-			RepoIsUserClone: repoPath == userClone,
+			RepoPathFlag:    repoPathFlag,
+			RepoIsUserClone: tree == userClone,
 			PRFilePresent:   statErr == nil,
+			TreeHeadSHA:     treeHead,
 			CommitSHA:       commitSHA,
 		}
 		data, err := json.Marshal(rec)
@@ -183,6 +211,32 @@ func issue665RunCLI(t *testing.T, userClone string, argv ...string) (issue665Eng
 	return rec, rc
 }
 
+// issue665AssertManifestHead asserts a written diff_manifest.json names
+// the PR head and carries the PR's changed files — the pin that detects a
+// manifest built against the user's BASE tree (head_sha == the base,
+// changed_files == null, exit 0).
+func issue665AssertManifestHead(t *testing.T, manifestPath, wantHead string) {
+	t.Helper()
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", manifestPath, err)
+	}
+	var m struct {
+		BaseSHA      string   `json:"base_sha"`
+		HeadSHA      string   `json:"head_sha"`
+		ChangedFiles []string `json:"changed_files"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("parse %s: %v: %s", manifestPath, err, raw)
+	}
+	if m.HeadSHA != wantHead {
+		t.Errorf("the manifest's head_sha = %s, want the PR head %s — the manifest was built against the wrong tree (the M23 class: a silent exit-0 \"PR scan\" that scans nothing)", m.HeadSHA, wantHead)
+	}
+	if len(m.ChangedFiles) == 0 {
+		t.Errorf("the manifest carries zero changed files (%s) — the PR's own change is invisible to the diff filter", manifestPath)
+	}
+}
+
 func lastLines(out []byte) string {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if len(lines) > 12 {
@@ -246,6 +300,14 @@ func TestIssue665ScanPRCLIWitness(t *testing.T) {
 			rec, rc := issue665RunCLI(t, repoDir,
 				"scan", repoDir, "--pr", "7", "--skip-dynamic-test", "-o", out, "--no-report")
 			issue665AssertCommon(t, repoDir, base, rec)
+			// THE M23 PIN (the PR-889 review's weakest point): the
+			// manifest<->engine coupling on the PRIMARY `scan --pr` path was
+			// entirely unpinned — reverting scan.go's
+			// prepareDiffManifest(scanPath, ...) to repoPath left the whole
+			// ./cmd + ./internal/git suite green while the binary produced a
+			// silent, exit-0 "PR scan" whose manifest named the BASE as its
+			// head and listed zero changed files. These two assertions kill it.
+			issue665AssertManifestHead(t, filepath.Join(out, "diff_manifest.json"), prHeads[7])
 			if rec.CommitSHA != "" && rec.CommitSHA != prHeads[7] {
 				t.Errorf("the run threaded --commit-sha %s, want the PR head %s (the m10 class: the detection stamped the USER's tree)", rec.CommitSHA, prHeads[7])
 			}
