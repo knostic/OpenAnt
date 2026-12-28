@@ -755,8 +755,9 @@ class TestTheSpendPredicate:
 
 
 # ===========================================================================
-# THE CENSUS PIN — the ledger class is CLOSED AT 5 and every member routes
-# through the one predicate
+# THE CENSUS PIN — the ledger class is CLOSED AT 6 and every member routes
+# through the one predicate (#727 added the single-shot resume seed, the
+# sixth sink — it asks through the same predicate, so it is a member)
 # ===========================================================================
 _REPO_ROOT = PROJECT_ROOT
 _SKIP_DIRS = {"tests", ".git", "__pycache__", "node_modules", ".venv",
@@ -765,6 +766,7 @@ _SKIP_DIRS = {"tests", ".git", "__pycache__", "node_modules", ".venv",
 #: every cost-bearing ledger write gate in the tree, keyed by its SINK:
 #: (path relative to libs/openant-core, the function that owns it).
 _EXPECTED_LEDGER_GATES = {
+    ("utilities/context_enhancer.py", "enhance_dataset"): 1,
     ("utilities/context_enhancer.py", "enhance_dataset_agentic"): 2,
     ("utilities/context_enhancer.py", "_save_unit_checkpoint"): 1,
     ("core/analyzer.py", "run_analysis"): 1,
@@ -1204,8 +1206,9 @@ class TestTheCensusScopesItsBindingsToTheInnermostFunction:
 
 
 class TestTheLedgerGateClassIsClosed:
-    """The population of cost-bearing ledger write gates is CLOSED AT 5, and
-    every one of them asks the work question through ``turn_has_spend``.
+    """The population of cost-bearing ledger write gates is CLOSED AT 6 (5
+    after #661; #727 added the single-shot resume seed), and every one of
+    them asks the work question through ``turn_has_spend``.
 
     This pin exists because the class's SIZE was the thing nobody knew. The
     tokens-only idiom was copied from site to site across #216, #281, #598,
@@ -1215,7 +1218,7 @@ class TestTheLedgerGateClassIsClosed:
     cost-blind condition — must fail here, loudly, with the fix named.
     """
 
-    def test_the_population_is_exactly_the_five_known_sinks(self):
+    def test_the_population_is_exactly_the_six_known_sinks(self):
         found = _ledger_gates()
         # the keys are POSIX on every platform
         assert all("\\" not in path for path, _ in found), sorted(found)
@@ -1229,7 +1232,7 @@ class TestTheLedgerGateClassIsClosed:
               "happens must ask through utilities.llm_client.turn_has_spend "
               "(one predicate, cost included — never a sixth hand-rolled "
               "token-only OR-chain) and then be added here.")
-        assert sum(counts.values()) == 5
+        assert sum(counts.values()) == 6
 
     def test_every_ledger_gate_routes_through_the_one_predicate(self):
         found = _ledger_gates()
