@@ -42,7 +42,7 @@ var uiVendorScripts = []struct {
 	banner string
 }{
 	{"marked-18.4.4.min.js", "0ed2fd79984286a663bb6e8f0b049bf0b2013cbc1a8c577c00e219d60903571c", "marked v"},
-	{"dompurify-3.4.17.min.js", "cd37898f9782adf54820c413191b5691803f0f137c799d6edcfd38523b4c2c31", "DOMPurify "},
+	{"dompurify-3.5.2.min.js", "cd37898f9782adf54820c413191b5691803f0f137c799d6edcfd38523b4c2c31", "DOMPurify "},
 }
 
 const uiVendorMinBytes = 10_000
