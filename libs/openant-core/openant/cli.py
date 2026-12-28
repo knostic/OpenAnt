@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import tempfile
+from collections.abc import Iterable
 
 from core.language_registry import supported_languages
 from core.language_selection import (
@@ -352,6 +353,60 @@ def _mark_dt_bridge_failure(rows: list[dict], reasons: list[str]) -> list[dict]:
             "skipped_reason": "",
         })
     return rows
+
+
+def _linkify_finding_refs(remediation_html: str, finding_numbers: Iterable[int]) -> str:
+    """#711: linkify the model's #N finding references into the
+    same-document anchors the Go render boundary now accepts.
+
+    The contract (cli.py here is the PRODUCER; the Go remediationPolicy in
+    apps/openant-cli/internal/report/types.go is the CONSUMER): the href is
+    EXACTLY ``#finding-<N>`` and the class is EXACTLY ``finding-ref`` —
+    the sanitizer's allowlist admits only those two shapes (a foreign class
+    or any non-finding href dies there), and both templates render the
+    matching ``id="finding-N"`` anchors on the finding <details>. Until
+    #711 the consumer dropped the whole anchor and these links rendered as
+    plain text.
+
+    ``finding_numbers`` is the report's AUTHORITATIVE anchor set (the
+    ``number`` of every finding, which is exactly the set of
+    ``id="finding-N"`` targets the templates emit) and is REQUIRED: #876 —
+    linkifying every ``#\\d+`` turned inert prose into DEAD links (a hex
+    colour ``#336699``, an out-of-range ``#9999``) and MISDIRECTING ones
+    (``line #42`` -> finding #42), which in a security report is worse than
+    no affordance at all. A ``#N`` with no finding N stays plain text.
+    """
+    import re as _re
+
+    # #876: compare the EXACT decimal spelling the template id uses — not
+    # int(), which equates `#04` with `#finding-04` (no such id) and, worse,
+    # accepts Unicode digits (``int('\u0664') == 4``).
+    _ids = {str(n) for n in finding_numbers}
+
+    def _linkify_finding(m):
+        num = m.group(1)
+        if num not in _ids:
+            # not a finding reference — leave the matched text untouched
+            return m.group(0)
+        return f'<a href="#finding-{num}" class="finding-ref">#{num}</a>'
+
+    # #711 (the fable-r1 D1 catch): the negative lookbehind — a numeric
+    # character reference (&#39;, &#8217; …) is NOT a finding reference;
+    # pre-lookbehind, its digits linkified into a misdirecting LIVE link
+    # once the render boundary started keeping the anchors (Python's own
+    # html.escape emits &#39;, so this is the common shape in model-emitted
+    # remediation HTML).
+    # #876: the digit class is ASCII ``[0-9]``, matching the consumer's
+    # ``^#finding-[0-9]+$`` gate exactly. ``\d`` also matched every Unicode
+    # decimal digit (``#\u0664``), whose href the sanitizer then strips —
+    # leaving a link-STYLED, non-navigable ``<a class="finding-ref">``.
+    # HONEST NOTE: given the exact-spelling gate above, this class is the
+    # SECOND layer — no ``finding_numbers`` value can str() to a non-ASCII
+    # digit, so the two are output-equivalent TODAY and only the pair's
+    # mutants diverge (an int()-keyed gate needs this class; this class with
+    # a str gate is redundant). Kept because the contract is cross-language:
+    # the producer's class should SAY what the consumer admits.
+    return _re.sub(r'(?<!&)#([0-9]+)', _linkify_finding, remediation_html)
 
 
 def _load_step_reports(directory: str) -> list[dict]:
@@ -1502,7 +1557,8 @@ def cmd_report_data(args):
                 # actionable all agree, matching the metrics fold); the row's
                 # stored values keep the legacy verdict for provenance.
                 verdict = fold_legacy_finding(verdict)
-                file_path = route_key.rsplit(":", 1)[0] if ":" in route_key else route_key
+                from core.analysis_core import split_unit_id
+                file_path, _fn = split_unit_id(route_key)
                 unit = units_by_id.get(route_key, {})
                 verification = result.get("verification") or {}
 
@@ -1531,7 +1587,7 @@ def cmd_report_data(args):
                 elif verdict_priority.get(verdict, 3) < verdict_priority.get(file_verdicts[file_path], 3):
                     file_verdicts[file_path] = verdict
 
-                func_name = route_key.split(":")[-1] if ":" in route_key else route_key
+                func_name = split_unit_id(route_key)[1]
 
                 # Dynamic test result for this finding
                 dt_result = dt_by_route_key.get(route_key)
@@ -1733,12 +1789,12 @@ Format your response as HTML (use <h3>, <p>, <ul>, <li>, <strong> tags). Do not 
                     tracker=tracker,
                 )
 
-                # Post-process: linkify finding references like #4, #12-#14
-                import re
-                def _linkify_finding(m):
-                    num = m.group(1)
-                    return f'<a href="#finding-{num}" class="finding-ref">#{num}</a>'
-                remediation_html = re.sub(r'#(\d+)', _linkify_finding, remediation_html)
+                # Post-process: linkify finding references like #4, #12-#14.
+                # #876: bounded by the report's real finding numbers — the
+                # authoritative `id="finding-N"` set the templates render —
+                # so a non-finding `#N` is never dressed as a live link.
+                remediation_html = _linkify_finding_refs(
+                    remediation_html, [f["number"] for f in findings])
 
             # --- Step reports ---
             # #305: the projection previously copied five display fields and
