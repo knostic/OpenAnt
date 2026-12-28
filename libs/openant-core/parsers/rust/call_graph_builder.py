@@ -813,8 +813,27 @@ class CallGraphBuilder:
                 i = k
                 continue
             # 2. the dotted shape: ident (. ident)*  [::<...>]?  (tree
-            dsegs = [self._text(nd, source)]
-            dj = i + 1
+            # START AT THE ::-CHAIN'S LAST SEGMENT, not at i (the r2
+            # BLOCKER): on `other::DEFAULT.fancy_name()` the scoped loop
+            # above has already consumed `other :: DEFAULT` and left j on
+            # the `.`, so a dotted scan restarted at i reads `other` whose
+            # next token is `::` not `.` — it matches nothing, the bare
+            # branch fails too, and the linear advance below jumps to j,
+            # SKIPPING `DEFAULT`, the token that starts the valid dotted
+            # chain `DEFAULT.fancy_name`. The cursor then lands on
+            # `fancy_name` with a `(`-tree and no chain and emits a BARE
+            # site, which resolves only against same-file functions — so
+            # the cross-file method edge the regex path produced
+            # (field(DEFAULT.fancy_name) -> `Cfg.fancy_name`) was LOST.
+            # The regex was position-independent and retried at `DEFAULT`
+            # for free; a forward cursor must hand the dotted branch that
+            # retry explicitly. Linearity is preserved: dstart >= i, the
+            # dotted scan is O(chain), and the advance still reaches
+            # dk >= dj >= j.
+            dstart = (j - 1) if (len(segments) > 1 and j - 1 < n_stream
+                                 and _is_name(stream[j - 1])) else i
+            dsegs = [self._text(stream[dstart], source)]
+            dj = dstart + 1
             while (dj + 1 < n_stream and stream[dj].type == "."
                    and _is_name(stream[dj + 1])):
                 dsegs.append(self._text(stream[dj + 1], source))

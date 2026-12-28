@@ -547,3 +547,83 @@ def test_the_walk_recovers_what_the_regex_could_not(tmp_path):
     walk = _walk_sites(fx)
     assert "real_one" in walk, walk
     assert "not" not in " ".join(walk), f"the raw string phantom-edged: {walk}"
+
+
+# --- the r2 BLOCKER: a ::-chain followed by .method() keeps its FIELD site ---
+#
+# The leaf-only superset legs above CANNOT catch this class: they compare
+# `n.rsplit("::", 1)[-1].rsplit(".", 1)[-1]`, so `fancy_name` is present in
+# BOTH sets whether the walk emits field(DEFAULT.fancy_name) or bare(
+# fancy_name) — a site-KIND degradation is invisible to that oracle by
+# construction. The two pins below compare the site KIND and the resolved
+# end-to-end edge instead, which is the dimension the bug lives in.
+
+# (kind, qualifier-or-receiver, leaf-or-method) — the regex path's reading
+# of the same shape family, the site triple the walk must still produce.
+_SCOPED_THEN_METHOD_SHAPES = [
+    ("(a::b.c())", "b.c"),
+    ("(std::f64::consts::PI.sqrt())", "PI.sqrt"),
+    ("(config::DEFAULT.name())", "DEFAULT.name"),
+    ("(Type::CONST.method())", "CONST.method"),
+    ("(crate::G.run())", "G.run"),
+    ("(self::x.y())", "x.y"),
+    ("(m::n::o.p())", "o.p"),
+    ("(a::b.c.d())", "b.c.d"),
+]
+
+
+def test_a_scoped_chain_then_a_method_call_stays_a_field_site():
+    """`mod::CONST.method()` must emit the FIELD site `CONST.method`, not the
+    BARE site `method`.
+
+    The scoped loop consumes `mod :: CONST` and leaves the cursor on the
+    `.`; if the dotted branch restarts at the chain's FIRST token the chain
+    matches nothing, every branch fails, and the linear advance skips
+    `CONST` — the token that starts the valid dotted chain — so `method` is
+    emitted bare. A bare site resolves only against same-file functions,
+    while the field site reaches the typed / unknown-receiver method path,
+    so the degradation DROPS a real cross-file edge (pinned end-to-end
+    below)."""
+    assert hasattr(call_graph_builder.CallGraphBuilder,
+                   "_token_tree_call_sites"), (
+        "the token-tree walker is missing from the prod builder")
+    lost = []
+    for fx, expected_field in _SCOPED_THEN_METHOD_SHAPES:
+        walk = _walk_sites(fx)
+        if expected_field not in walk:
+            lost.append((fx, expected_field, walk))
+    assert not lost, (
+        "the FIELD site degraded (the cursor skipped the ::-chain's last "
+        "segment):\n" + "\n".join(f"  {fx!r}: want {want!r}, got {got}"
+                                  for fx, want, got in lost))
+
+
+def test_a_scoped_const_method_call_in_a_macro_resolves_cross_file(tmp_path):
+    """End-to-end: `println!("{}", other::DEFAULT.fancy_name())` resolves the
+    cross-file method, with the NON-macro AST path on the identical
+    expression as the control — the control fixes the intended answer, so
+    this cannot pass vacuously."""
+    files = {
+        "src/other.rs": (
+            "pub struct Cfg;\n"
+            "impl Cfg { pub fn fancy_name(&self) -> u8 { 7 } }\n"
+        ),
+        "src/lib.rs": (
+            "pub mod other;\n"
+            "pub fn caller() {\n"
+            '    println!("{}", other::DEFAULT.fancy_name());\n'
+            "}\n"
+            "pub fn caller_ast() {\n"
+            "    let _ = other::DEFAULT.fancy_name();\n"
+            "}\n"
+        ),
+    }
+    b = _cg(files, str(tmp_path))
+    control = _edges(b, "caller_ast")
+    assert "Cfg.fancy_name" in control, (
+        f"the AST control does not resolve the shape — the fixture, not the "
+        f"macro path, is wrong: {control}")
+    macro = _edges(b, "caller")
+    assert "Cfg.fancy_name" in macro, (
+        f"the macro-body edge was LOST (AST control resolves it: "
+        f"{control}): {macro}")
