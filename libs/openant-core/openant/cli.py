@@ -1373,7 +1373,8 @@ def cmd_report_data(args):
                 # actionable all agree, matching the metrics fold); the row's
                 # stored values keep the legacy verdict for provenance.
                 verdict = fold_legacy_finding(verdict)
-                file_path = route_key.rsplit(":", 1)[0] if ":" in route_key else route_key
+                from core.analysis_core import split_unit_id
+                file_path, _fn = split_unit_id(route_key)
                 unit = units_by_id.get(route_key, {})
                 verification = result.get("verification") or {}
 
@@ -1402,7 +1403,7 @@ def cmd_report_data(args):
                 elif verdict_priority.get(verdict, 3) < verdict_priority.get(file_verdicts[file_path], 3):
                     file_verdicts[file_path] = verdict
 
-                func_name = route_key.split(":")[-1] if ":" in route_key else route_key
+                func_name = split_unit_id(route_key)[1]
 
                 # Dynamic test result for this finding
                 dt_result = dt_by_route_key.get(route_key)
@@ -1547,28 +1548,27 @@ def cmd_report_data(args):
                 # remediation_html sink is also an XSS vector — HTML-escaping at
                 # the sink is a separate, deferred hardening; this closes the
                 # prompt-injection half.)
-                from prompts._fence import safe_code_fence, collapse_inline
+                from prompts._fence import (Untrusted, collapse_inline,
+                                             fence_block)
                 findings_text = ""
                 for f in actionable:
+                    # #709: the complete blocks from the single home — the
+                    # untrusted fields are never interpolated raw here
                     _av = f['attack_vector'] or 'Not specified'
                     _an = f['analysis'][:500]
-                    _avf = safe_code_fence(_av)
-                    _anf = safe_code_fence(_an)
+                    _av_block = fence_block(Untrusted(_av))
+                    _an_block = fence_block(Untrusted(_an))
                     # file/function derive from the (poisonable) route_key; collapse
                     # newlines so they can't forge a `### Finding` header line.
-                    _file = collapse_inline(f['file'])
-                    _func = collapse_inline(f['function'])
+                    _file = collapse_inline(Untrusted(f['file']))
+                    _func = collapse_inline(Untrusted(f['function']))
                     findings_text += f"""
 ### Finding #{f['number']}: {_file}:{_func}
 - **Verdict**: {f['verdict']}
 - **Attack Vector**:
-{_avf}
-{_av}
-{_avf}
+{_av_block}
 - **Analysis**:
-{_anf}
-{_an}
-{_anf}
+{_an_block}
 """
                 prompt = f"""Analyze these security findings and provide:
 
