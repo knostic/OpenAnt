@@ -37,71 +37,133 @@
 # sha512 against the registry's dist.integrity and the inner file's
 # sha256 against the committed bytes — never trust the diff's own numbers.
 #
-# marked-18.1.1.min.js (the #678 minor bump from 18.0.13; the #332 recipe)
-#   source: https://cdn.jsdelivr.net/npm/marked@18.1.1/lib/marked.umd.js
-#   npm anchor: registry.npmjs.org/marked/-/marked-18.1.1.tgz
-#   dist.integrity (of the .tgz, not of the inner file): sha512-zEGgrtUG8crk+TrMacJSVABU4DYDDkS8uqgU3ohrn/2fW9C2AEfUrO3m6IhpIpQpl7YcVpiXXC9cSMWDANT3dg==
-#   sha256: b82b9334406d8bdd16b6236c08de1cb65b2a859873ca9503d9cc0b292ca3c12a
-#   verified: 2026-10-13 — the tarball sha512 was re-derived and MATCHED the
+# marked-18.4.4.min.js (the #872 bump from 18.1.1 — TEN upstream releases; the #332 recipe)
+#   source: https://registry.npmjs.org/marked/-/marked-18.4.4.tgz (lib/marked.umd.js)
+#   npm anchor: registry.npmjs.org/marked/-/marked-18.4.4.tgz
+#   dist.integrity (of the .tgz, not of the inner file): sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA==
+#   sha256: 0ed2fd79984286a663bb6e8f0b049bf0b2013cbc1a8c577c00e219d60903571c
+#   verified: 2026-12-28 — the tarball sha512 was re-derived and MATCHED the
 #         registry dist.integrity at write time (its sha1 also matched
-#         dist.shasum); the committed bytes are the tarball's
-#         lib/marked.umd.js, verbatim, 47,956 bytes, banner "marked v18.1.1"
-#         (the 18.x tarball ships no root .min.js since v16 — the
-#         -<semver>.min.js NAME is kept for the version-suffix + notifier
-#         conventions; the file IS upstream-minified; jsdelivr's synthesized
-#         .umd.min.js was deliberately NOT vendored: it strips the version
-#         banner and is not a registry artifact).
-#         Upstream delta 18.0.13 -> 18.1.1: NINETEEN changes across THREE
-#         releases (re-derived from the upstream release notes, not the
-#         renovate body — the #583 review round's standing correction; the
-#         branch body excerpts ONE of them).
-#         18.0.14: #4095 (indented lines in setext heading text), #4076
-#         (decode numeric character references in text), #4101 (keep text
-#         after an empty nested blockquote), #4086 (preserve internal tabs
-#         in list item content), #4091 (strip whitespace when normalizing
-#         link reference labels), #4067 (GFM protocol autolinks).
-#         18.1.0: #4106 (avoid CUBIC BACKTRACKING on unicode whitespace in a
-#         link destination — complexity/DoS-relevant on attacker-authored
-#         markdown, the headline of this bump), #4107 (reject unbalanced
-#         parentheses in link destinations), #4100 (CLI config load — not on
-#         this app's path), + feature #4070 (linkParenPossible lexer state,
-#         fail-fast for link token generation — the companion to #4106/#4107).
-#         18.1.1: #4121 (make walkTokens LINEAR by appending values in place
-#         — complexity-relevant), #4114 (match pre/script/style/textarea as
-#         WHOLE tag names in html blocks), #4124 (let indented and type 3-5
-#         html blocks interrupt a paragraph), #4115 (end a blockquote before
-#         a lazy line after a heading, hr or html block), #4111 (keep a
-#         decoded character reference from forming a new one), #4117 (keep a
-#         backslash in a code span from hiding emphasis), #4123 (preserve
-#         enclosing link state after parsing images), #4119 (respect tab
-#         stops in list continuation indentation), #4113 (CLI empty-string
-#         input — not on this app's path), + perf #4082 (avoid repeated raw
-#         string copies in nested lists — complexity-relevant).
-#         RENDER DIFFERENTIAL (raw marked.parse, 18.0.13's committed blob vs
-#         these bytes, out-of-band at write time). The browser-smoke canary
+#         dist.shasum, 97a2d6697c78b0ce518b27dcbe464f9ca2fb4008); the
+#         committed bytes are the tarball's lib/marked.umd.js, verbatim,
+#         67,213 bytes, banner "marked v18.4.4" (the 18.x tarball still
+#         ships no root .min.js — the -<semver>.min.js NAME is kept for the
+#         version-suffix + notifier conventions; the file IS
+#         upstream-minified). Byte shape unchanged from 18.1.1: LF only,
+#         trailing newline present, and the same trailing
+#         sourceMappingURL comment referencing a map the /assets route
+#         never serves (not allowlisted in handleAsset) — cosmetic.
+#         The out-of-band cross-check the LIMITATION note above demands was
+#         ALSO run, both directions: (a) the jsDelivr copy of
+#         marked@18.4.4/lib/marked.umd.js is BYTE-IDENTICAL to the registry
+#         tarball's inner file (same sha256, 67,213 B), and (b) the
+#         SUPERSEDED 18.1.1 blob's sha256 was re-derived from the 18.1.1
+#         registry tarball and MATCHED the record it replaces
+#         (b82b9334…, 47,956 B) — the previous entry was genuine and the
+#         extraction convention is unchanged.
+#         18.4.4 IS 18.4.3, EXACTLY: upstream's own release note says "Fix
+#         release process. This release is the same as v18.4.3", and the
+#         artifacts bear it out — 18.4.3's and 18.4.4's lib/marked.umd.js
+#         are the same length and differ in exactly ONE byte, offset 20, the
+#         banner's patch digit. The behavioural delta below is therefore
+#         18.1.1 -> 18.4.3.
+#         Upstream delta 18.1.1 -> 18.4.4: TEN releases (18.1.2, 18.1.3,
+#         18.2.0, 18.2.1, 18.3.0, 18.4.0, 18.4.1, 18.4.2, 18.4.3, 18.4.4),
+#         ~140 changes, re-derived from the upstream GitHub release notes,
+#         not the renovate body (the #583 review round's standing
+#         correction — the branch body excerpts none of them). This is the
+#         LARGEST vendored-marked jump in this file's history; the bulk is
+#         CommonMark block/inline conformance (lazy continuation, tabs and
+#         tab stops, setext underlines, emphasis flanking rules 9-10, link
+#         reference labels, html-block types 6/7, GFM tables and autolinks)
+#         plus a CLI family entirely off this app's path.
+#         SECURITY-ADJACENT items, named: the COMPLEXITY/DoS class on
+#         attacker-authored markdown is the headline — #4103 (quadratic
+#         scan for unmatched emphasis delimiters, 18.1.3), #4225 (quadratic
+#         time on a long local part before @ in GFM text, 18.3.0), #4274
+#         (quadratic scan on adjacent inline links, 18.3.0), #4377
+#         (quadratic lexing on blockquote lazy continuation lines, 18.4.3);
+#         and the PROTOTYPE-isolation class — #4177 (isolate extension
+#         names from Object.prototype, 18.1.3), #4271 (check own properties
+#         on extensions.renderers in Parser, 18.3.0). This app registers no
+#         extensions and no custom renderers, so the prototype pair is
+#         defense-in-depth here, not a live vector; the complexity fixes DO
+#         land on the live path (both pages parse markdown derived from an
+#         untrusted scanned repo). RAW-MARKUP-adjacent items: #4305 (keep
+#         raw HTML text unescaped after a closerless emphasis or
+#         strikethrough run, 18.4.1), #4370 (end a script/pre/style/
+#         textarea html block at any of their end tags, 18.4.2), #4338
+#         (disallow newlines in html block type 7 closing tags, 18.4.2),
+#         #4240 (accept newline-delimited html block tag names, 18.4.1),
+#         #4202 (continue a block quote paragraph with a lazy line that
+#         starts an html tag, 18.2.1) — these change WHICH spans reach the
+#         sanitizer as markup rather than text, which is exactly why the
+#         differential below carries a shape for each. NO ADVISORY IDS in
+#         any of the ten releases: this is a currency/hygiene bump, not a
+#         claim that a known exploit is closed.
+#         TWO-ORACLE DIFFERENTIAL (18.1.1's committed blob vs these bytes,
+#         out-of-band at write time; jsdom in a vm realm per version; the
+#         vendored dompurify-3.4.17 blob — unmoved by this commit — and the
+#         MD_SANITIZE golden copied VERBATIM from ui/vendor_test.go).
+#         ORACLE 1, the raw marked.parse render of the browser-smoke canary
 #         (testdata/browser-smoke/golden_input.md, every MD_SANITIZE class):
-#         BYTE-IDENTICAL, 1,905 bytes both sides — golden_expected.html does
-#         not move on this bump. A 21-shape corpus, ONE SHAPE PER FIX:
-#         16 identical, 5 NAMED deltas, each the corresponding fix's own
-#         intended behavior change — #4076 ("a &#35; b" -> "a # b": numeric
-#         character references in TEXT are now decoded, then escaped again on
-#         output), #4086 (internal tabs in a list item are preserved rather
-#         than expanded), #4107 (an unbalanced paren in a link destination no
-#         longer forms a link — strictly tighter), #4115 (a blockquote now
-#         ends before a lazy line following a heading/hr/html block), #4124
-#         (an indented or type-3-5 html block now interrupts a paragraph).
-#         SANITIZER-BOUNDARY probes on the one decoding change (#4076), 7
-#         shapes: a decoded "&#60;script&#62;" is RE-ESCAPED on output
-#         ("&lt;script&gt;") and forms no tag; the href and title entity
-#         shapes render identically at both versions. No new raw-markup or
-#         event-handler class; DOMPurify (unmoved by this commit) remains the
-#         content boundary and the route-scoped nonce CSP is unaffected.
-#         STATED LIMIT, honestly: this is the ONE-SHAPE-PER-FIX differential,
-#         not the #583 round's two-oracle (raw + post-DOMPurify) sweep over a
-#         real scan-summary corpus. That wider sweep is OWED to this PR's
-#         review round — the 2 deltas #583 found were invisible to its own
-#         first, narrower corpus, which is why this limit is written down
-#         instead of implied.
+#         BYTE-IDENTICAL, 1,905 bytes both sides.
+#         ORACLE 2, the pages' REAL pipeline (marked.parse ->
+#         DOMPurify.sanitize -> the innerHTML string) over 107 shapes: the
+#         canary renders BYTE-IDENTICAL, 1,565 bytes both sides —
+#         golden_expected.html does not move on this bump — plus a 106-shape
+#         corpus (22 policy shapes: one per ALLOWED_TAGS/ALLOWED_ATTR class,
+#         one per FORBID floor entry, the javascript:/vbscript:/data:/
+#         protocol-relative/entity-encoded URL families, on*-handler shapes,
+#         and the mXSS families — noscript, annotation-xml, mglyph+style,
+#         table+form, iframe srcdoc, xmp/plaintext, template/slot; plus ONE
+#         SHAPE PER NAMED upstream change across the ten releases, including
+#         every security-adjacent item listed above).
+#         RESULT: 85 of 107 identical, 22 NAMED deltas, each the
+#         corresponding fix's own intended behaviour change — #4128/#4207
+#         (a tab after an html block tag name now opens the block, so the
+#         empty <p></p> wrappers are gone), #4126 (a lazy setext underline
+#         in a list item stays text), #4152 (trailing tabs after a setext
+#         underline are allowed), #4165 (a blank line inside a link
+#         reference definition label no longer forms a definition), #4159/
+#         #4161/#4178 (a lazy line after an html block / table / empty list
+#         item now ends the enclosing block), #4205 (bracket escapes inside
+#         a code span in link text are preserved), #4208 (a tab after the
+#         block quote marker's space is no longer indented code), #4241
+#         (trailing tabs after a closing fence close it), #4270 (a lazy
+#         continuation after a 4-space list marker stays in the item),
+#         #4291 (a zero-padded "01." list interrupts a paragraph), #4247
+#         (unicode whitespace is allowed INSIDE a URI autolink — the one
+#         delta that MOVES A URL: "<https://example.com/\u00a0x>" now forms
+#         href="https://example.com/%C2%A0x"; still the https scheme, still
+#         percent-encoded by the renderer, and the href passes DOMPurify's
+#         URI check at both versions), #4302 (a type-7 html block line
+#         continues list item text), #4312 (no GFM protocol autolink right
+#         after a letter — strictly TIGHTER), #4234 (indented text after a
+#         definition is dedented), #4293 (unicode whitespace inside a GFM
+#         table cell is preserved), #4336 (an empty item plus blank lines
+#         keeps one loose list), #4370 (a </pre> inside a <script> html
+#         block now ends it), #4364 (tabs in a GFM table delimiter row are
+#         allowed, so the table forms), #4409 (leading tabs in fenced code
+#         inside a list item are preserved).
+#         THE EXECUTION-CLASS ASSERTION held on BOTH versions for ALL 107
+#         shapes: after the policy, no script/iframe/svg/math/style/form/
+#         img/object/embed/link/base/meta/input/button/textarea/select/
+#         option/picture/source element, no on* attribute, and no
+#         javascript:/vbscript:/data:text/html URL survives — 0 violations,
+#         0 deltas among the 22 policy shapes (the #4305 and #4370
+#         raw-markup shapes included: both render IDENTICALLY post-policy).
+#         DOMPurify (unmoved by this commit) remains the content boundary
+#         and the route-scoped nonce CSP is unaffected.
+#         STATED LIMIT, honestly: (1) the corpora above are hand-built shape
+#         corpora — one shape per NAMED upstream change — not a sweep over a
+#         real scan-summary archive; a behaviour change reachable only from
+#         markup no shape above spells would be invisible to them, and ~140
+#         changes cannot each get a shape. (2) The complexity/DoS fixes were
+#         NOT benchmarked here — they are recorded from the upstream notes,
+#         not measured. (3) Oracle 2 runs under jsdom, not a real browser;
+#         the real-browser pass is TestBrowserSmoke (OPENANT_BROWSER_TESTS=1),
+#         which this change does not run.
 #
 # dompurify-3.4.17.min.js (the #717 patch bump from 3.4.15; the #332 recipe)
 #   source: https://cdn.jsdelivr.net/npm/dompurify@3.4.17/dist/purify.min.js
