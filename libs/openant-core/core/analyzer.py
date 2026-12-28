@@ -319,6 +319,15 @@ def _run_detection(units, binding: PhaseBinding, json_corrector, app_context, wo
         cp_is_stale = bool(cp_data) and _cp_is_stale(cp_data, unit)
         if cp_data and not _cp_is_error(cp_data) and not cp_is_stale:
             results[i] = cp_data.get("result", {})
+            # #719 (D4, the r1 review's $0 migration): a PRE-fix
+            # checkpoint row carries the old METHOD:path route_key (the
+            # collision form — last writer won, the reporter read
+            # file="GET"). The row is stored PER-UID and carries this
+            # unit's own code — re-keying on the unit id at adopt costs
+            # zero LLM calls and closes the old bug for resumed rows too.
+            if unit.get("route") and cp_data.get("route_key") != uid:
+                results[i]["route_key"] = uid
+                cp_data["route_key"] = uid
             code_by_route[cp_data.get("route_key", uid)] = cp_data.get("code_for_route", "")
         else:
             units_to_process.append((i, unit))

@@ -304,8 +304,8 @@ def run_verification(
     # #621: the attacker-model descriptor stamped on the verify result at
     # verify time — the summary's server-rendered Methodology reads it
     # verbatim (single producer: the same selector the prompts consume).
-    # Always stamped: a verify with NO context rendered the browser persona,
-    # and that is the honest descriptor for it.
+    # Always stamped: a verify with NO context renders the unknown-target
+    # persona (#720), and the "no_context" descriptor is the honest record of it.
     from prompts.verification_prompts import attacker_model_descriptor
     attacker_model = attacker_model_descriptor(app_context)
 
