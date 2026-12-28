@@ -633,17 +633,48 @@ func PrintScanSummaryV2(data map[string]any) {
 		PrintKeyValue("Summary report", path)
 	}
 
-	// Skipped steps
+	// Skipped steps. #726: the reason rides every entry but an opt-out
+	// (not_requested) — a step that FAILED and was continued past must not
+	// read as a skip here any more than on the Python summary; and the
+	// steps with no readable report are named, never silent.
 	if skipped, ok := data["skipped_steps"].([]any); ok && len(skipped) > 0 {
+		reasons, _ := data["skipped_step_reasons"].(map[string]any)
 		names := make([]string, 0, len(skipped))
 		for _, s := range skipped {
-			if name, ok := s.(string); ok {
+			name, ok := s.(string)
+			if !ok {
+				continue
+			}
+			reason, ok := reasons[name].(string)
+			if !ok || reason == "" {
+				reason = "skipped" // the Python summary's default (byte parity)
+			}
+			if reason == "not_requested" {
 				names = append(names, name)
+			} else {
+				names = append(names, name+" ("+reason+")")
 			}
 		}
 		if len(names) > 0 {
 			dim.Printf("  Skipped: %s\n", strings.Join(names, ", "))
 		}
+	}
+	if unknown, ok := data["steps_unknown"].([]any); ok && len(unknown) > 0 {
+		names := make([]string, 0, len(unknown))
+		for _, s := range unknown {
+			if name, ok := s.(string); ok {
+				names = append(names, name)
+			}
+		}
+		if len(names) > 0 {
+			yellow.Printf("  Unknown: %s (no readable step report)\n", strings.Join(names, ", "))
+		}
+	}
+	// #726: the scan status is the worst step outcome — printed whenever it
+	// is not a clean success, so a failed-and-continued step is visible
+	// on this summary too (the Python summary prints the same line).
+	if status, ok := data["scan_status"].(string); ok && status != "" && status != "success" {
+		yellow.Printf("  Scan status: %s\n", status)
 	}
 
 	fmt.Println()

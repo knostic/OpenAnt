@@ -286,6 +286,33 @@ class ScanResult:
     # is visible in the artifact, not only on stderr.
     threat_model_sha256: str | None = None
     threat_model_warnings: list = field(default_factory=list)
+    # #726: the confirmed-finding count before and after the report step's
+    # dedup (both from pipeline_output.json's results block — one population)
+    # — present-only in the envelope; None until the scan report rebuild
+    # fills it (or when no pipeline output exists).
+    vulnerable_counts: dict | None = None
+    # #726: the steps whose report is missing, unreadable or off-vocabulary
+    # (present-only; filled by the scan report rebuild).
+    steps_unknown: list = field(default_factory=list)
+
+    def metrics_stage(self) -> tuple[str, str]:
+        """#726: which pipeline stage ``metrics`` counts, and the short label
+        of ``metrics.vulnerable``. Derived from the run, never a constant:
+        after a completed verify the scanner replaces ``metrics`` with the
+        Stage-2 counts (``confirmed_vulnerabilities`` — vulnerable AND
+        bypassable findings Stage 2 confirmed; ``bypassable`` folded to 0),
+        so the same key counts different populations on a verified and an
+        unverified scan. Returns ``(metrics_stage, vulnerable_count_stage)``.
+        """
+        if self.verified_results_path:
+            return ("post-verify (Stage 2 confirmed findings: vulnerable and bypassable, "
+                    "pre-dedup; the pre-verify analyze-stage counts were replaced)",
+                    "post-verify (Stage-2 confirmed: vulnerable + bypassable, pre-dedup)")
+        return ("analyze-stage verdict counts (pre-verify): metrics.vulnerable is the "
+                "vulnerable-only, pre-dedup count; the confirmed finding count "
+                "before/after the report step's dedup is pipeline_output.json "
+                "results.vulnerable_before_dedup / results.vulnerable (see vulnerable_counts)",
+                "analyze-stage (vulnerable-only, pre-verify, pre-dedup)")
 
     @property
     def degraded(self) -> bool:
@@ -312,6 +339,14 @@ class ScanResult:
             "dynamic_test_path": self.dynamic_test_path,
             "units_count": self.units_count,
             "language": self.language,
+            # #726: the stage label beside the count, and the cross-reference
+            # to the post-dedup count when the report step produced one
+            "metrics_stage": self.metrics_stage()[0],
+            "vulnerable_count_stage": self.metrics_stage()[1],
+            **({"vulnerable_counts": self.vulnerable_counts}
+               if self.vulnerable_counts else {}),
+            **({"steps_unknown": list(self.steps_unknown)}
+               if self.steps_unknown else {}),
             "metrics": self.metrics.to_dict(),
             "usage": self.usage.to_dict(),
             "step_reports": self.step_reports,

@@ -116,11 +116,20 @@ func BuildSARIF(data ReportData, opts SARIFOptions) map[string]any {
 		"docker_unavailable": true,
 	}
 	execOK := true
+	scanRowStatus := ""
 	for _, sr := range data.StepReports {
 		// wave catch: the synthetic `scan` aggregate row mirrors every real
 		// step's errors — emitting it would duplicate each notification
 		// under a step name that is not part of the pipeline vocabulary.
 		if sr.Step == "scan" {
+			// #726 (r5-F1): the aggregate row's STATUS is honoured only when
+			// no step row already told the story — its errors duplicate the
+			// step rows and stay silent, and a failed-and-continued step
+			// already produced its own notification. The case this closes
+			// is a scan degraded by a step report that is missing or
+			// unreadable: that step produces NO row at all, so only the
+			// aggregate knows. Deferred to after the loop.
+			scanRowStatus = sr.Status
 			continue
 		}
 		if stepReportIsFailure(sr) {
@@ -137,10 +146,20 @@ func BuildSARIF(data ReportData, opts SARIFOptions) map[string]any {
 				warn(fmt.Sprintf("step %s: degraded (status %s)", sr.Step, sr.Status))
 			}
 		}
-		if failureSkip[sr.SkippedReason] {
+		// #726: a step that RAISED and whose failure the scan survived is
+		// one row with status "error" AND the "failed" skip reason (the
+		// Python projection threads both). It is ONE failure — the error
+		// notification above already names it; a second "skipped: failed"
+		// line would double-count the same step on the gate channel.
+		if failureSkip[sr.SkippedReason] && !stepReportIsFailure(sr) {
 			execOK = false
 			warn(fmt.Sprintf("step %s skipped: %s", sr.Step, sr.SkippedReason))
 		}
+	}
+	// a step row already carrying the failure keeps the aggregate silent
+	if execOK && (scanRowStatus == "error" || scanRowStatus == "interrupted" || scanRowStatus == "partial") {
+		execOK = false
+		warn(fmt.Sprintf("scan status: %s", scanRowStatus))
 	}
 	for _, lang := range data.ExcludedLanguages {
 		if lang == "" {

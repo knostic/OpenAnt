@@ -31,9 +31,13 @@ def step_context(step: str, output_dir: str, inputs: dict | None = None):
     - cost / token usage (from ``core.tracking`` if available)
     - errors (any exception that propagates, or any error appended to
       ``report.errors`` inside the block — in which case the step's status
-      is derived as ``"error"`` at exit rather than left at ``"success"``.
-      Errors also win over an explicitly-set ``"skipped"``: a step that
-      both marks itself skipped and records errors reports ``"error"``.)
+      is derived as ``"partial"`` at exit rather than left at ``"success"``
+      (#209/#285: a caught-by-design error is a partial step; "error" is
+      the propagating-exception status, or set explicitly by the scanner's
+      #726 failure recorder for a step that raised and whose failure the
+      scan survived). Errors also win over an explicitly-set ``"skipped"``:
+      a step that both marks itself skipped and records errors reports
+      ``"partial"``.)
 
     The caller should set ``ctx.summary`` and ``ctx.outputs`` inside the
     ``with`` block. On exit the report is written to ``{output_dir}/{step}.report.json``.
@@ -116,9 +120,12 @@ def step_context(step: str, output_dir: str, inputs: dict | None = None):
         # report success. Derive the status from evidence at exit:
         # non-empty ``errors`` OR a positive integer ``error_count`` in
         # ``summary`` ⇒ ``"partial"`` — deliberately NOT ``"error"`` (which
-        # stays reserved for the propagating-exception path). The scanner's
-        # degrade idiom (status="skipped", reason in summary, no errors) is
-        # unaffected.
+        # the propagating-exception path assigns, and which the scanner's
+        # #726 failure recorder assigns from INSIDE the block for a step
+        # that raised and whose failure the scan survived — summary.failed /
+        # summary.continued, the failure in ``errors``). The scanner's
+        # opt-out degrade idiom (status="skipped", reason in summary, no
+        # errors) is unaffected.
         if report.status not in ("error", "interrupted"):
             _summary = report.summary if isinstance(report.summary, dict) else {}
             _counted = _summary.get("error_count")
