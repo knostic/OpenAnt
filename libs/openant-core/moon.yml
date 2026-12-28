@@ -84,5 +84,7 @@ tasks:
       - "pytest.ini"
       - "pyproject.toml"
       - "requirements.txt"
+      - "/config/models.json"
+      - "/config/testdata/detection_parity.json"
       - "moon.yml"
       - "tests/**/*"

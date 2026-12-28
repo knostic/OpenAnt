@@ -48,6 +48,8 @@ tasks:
       - "internal/report/vendor/**"
       - "internal/report/tailwind/**"
       - "internal/server/testdata/**"
+      - "/config/models.json"
+      - "/config/testdata/detection_parity.json"
       - "ui/**/*.html"
       - "ui/vendor/**"
 
