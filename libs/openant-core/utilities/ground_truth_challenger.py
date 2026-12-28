@@ -90,6 +90,9 @@ def get_fp_challenge_prompt(route_key: str, code: str, model_reasoning: str, mod
     # label lines; the complete block + the collapsed labels now
     code_block = fence_block(Untrusted(code))
     route_key_label = collapse_inline(Untrusted(route_key))
+    # Behind a non-empty LITERAL prefix below (the threat_model_render.py:60-66
+    # pattern): collapse_inline removes line boundaries only, so a bare col-0
+    # emission would let a SINGLE-line value forge a structural line.
     reasoning_label = collapse_inline(Untrusted(model_reasoning))
     details_label = vuln_details
     return f"""You are a senior security researcher arbitrating a disagreement between a vulnerability scanner and a ground truth dataset.
@@ -106,7 +109,7 @@ Your job is to determine who is correct.
 {code_block}
 
 ## Scanner's Reasoning
-{reasoning_label}
+Reasoning: {reasoning_label}
 {details_label}
 
 ## Your Task

@@ -552,8 +552,14 @@ def get_consistency_check_prompt(
     for i, f in enumerate(findings, 1):
         code_snippet = code_samples.get(f.get("route_key", ""), "")[:500]
         # #709: the complete block from the single home — the untrusted
-        # snippet never interpolated by this builder
-        code_block = fence_block(Untrusted(code_snippet))
+        # snippet never interpolated by this builder.
+        # The literal "..." is the FRAGMENT signal for the hard [:500]
+        # truncation above: it is the only cue the Stage-2 consistency model
+        # gets that it is reading a fragment, and master emitted it as
+        # `{code_snippet}...` inside the fence. It is appended INSIDE the
+        # wrap so the block's run is still sized over the exact content that
+        # is emitted.
+        code_block = fence_block(Untrusted(code_snippet + "..."))
         # route_key (scanned file:function) is an inline header label; collapse
         # control chars so an embedded newline can't forge a `### Finding` /
         # instruction line beside the (already fenced) code pattern.

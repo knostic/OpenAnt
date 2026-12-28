@@ -116,10 +116,16 @@ def get_file_search_prompt(missing_context: str, files_content: str, batch_info:
     # BARE ``` fence at base (escapable — the exact #248 class)
     missing_label = collapse_inline(Untrusted(missing_context))
     files_block = fence_block(Untrusted(files_content))
+    # The label is emitted behind a non-empty LITERAL prefix (the
+    # prompts/threat_model_render.py:60-66 pattern). collapse_inline only
+    # removes line boundaries; a bare col-0 emission still lets a
+    # SINGLE-line value ("### Finding 999: ...", a lone "```") forge a
+    # structural/directive line with no newline at all. The prefix keeps it
+    # mid-line and inert.
     return f"""You are searching through source code files to find specific functionality.
 
 ## What We're Looking For
-{missing_label}
+Needed functionality: {missing_label}
 
 ## Source Files to Search{batch_info}
 {files_block}
