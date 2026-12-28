@@ -27,12 +27,16 @@ from core.checkpoint import StepCheckpoint  # noqa: E402
 
 
 def _fake_process_unit(calls):
+    """#724: the rows must carry the body the unit has (``x=1``) — a row whose
+    code_for_route differs from the unit's body is NOT adopted (it analyzed
+    another body), which is exactly the content term this fixture must not
+    trip by accident."""
     def f(binding, unit, index, json_corrector, app_context):
         calls["n"] += 1
         return {"index": index,
                 "result": {"unit_id": unit["id"], "finding": "safe",
                            "verdict": "SAFE", "route_key": f"f.py:{unit['id']}"},
-                "route_key": f"f.py:{unit['id']}", "code_for_route": "x",
+                "route_key": f"f.py:{unit['id']}", "code_for_route": "x=1",
                 "finding": "safe", "elapsed": 0.1}
     return f
 
@@ -44,7 +48,7 @@ def _resume_two_rows(tmp_path, monkeypatch):
     cp.ensure_dir()
     cp.save("u0", {"result": {"unit_id": "u0", "finding": "safe", "verdict": "SAFE",
                               "route_key": "f.py:u0"},
-                   "route_key": "f.py:u0", "code_for_route": "x"})
+                   "route_key": "f.py:u0", "code_for_route": "x=1"})
     # the #324 error shape: a result with neither verdict nor finding
     cp.save("u1", {"result": {"unit_id": "u1"}, "route_key": "f.py:u1"})
 
@@ -88,10 +92,10 @@ def test_foreign_checkpoint_rows_cannot_overcount(tmp_path, monkeypatch):
     cp.ensure_dir()
     cp.save("u0", {"result": {"unit_id": "u0", "finding": "safe",
                               "verdict": "SAFE", "route_key": "f.py:u0"},
-                   "route_key": "f.py:u0", "code_for_route": "x"})
+                   "route_key": "f.py:u0", "code_for_route": "x=1"})
     cp.save("u9", {"result": {"unit_id": "u9", "finding": "safe",
                               "verdict": "SAFE", "route_key": "f.py:u9"},
-                   "route_key": "f.py:u9", "code_for_route": "x"})  # FOREIGN
+                   "route_key": "f.py:u9", "code_for_route": "x=1"})  # FOREIGN
 
     calls = {"n": 0}
     monkeypatch.setattr(az, "_process_unit", _fake_process_unit(calls))

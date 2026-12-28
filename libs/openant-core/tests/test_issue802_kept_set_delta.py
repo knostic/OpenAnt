@@ -1089,15 +1089,20 @@ def _ss_llm_cp(unit_id, errored):
 def test_the_single_shot_census_classifies_agentic_rows_by_their_own_key(tmp_path, monkeypatch):
     """r1-F2: a mode switch between runs (agentic -> single-shot) must not
     misclassify a prior-mode ERRORED row as completed — the 88-casualty
-    class labeled as its opposite. The row's own context_key decides."""
+    class labeled as its opposite. The row's own context_key decides.
+    #724: the member's prior-mode COMPLETED row is not adopted either — the
+    unit is enhanced in THIS mode (completion is mode-keyed)."""
     reset_warning_state()
     import utilities.context_enhancer as ce
     enhancer = ce.ContextEnhancer(binding=_binding(), tracker=TokenTracker())
+    worked = []
 
-    def _no_work(unit, all_units):
-        raise AssertionError("the member is restored; no work is needed")
+    def _work(self, unit, all_units, *args):
+        worked.append(unit.get("id"))
+        unit["llm_context"] = {"security_classification": "safe", "confidence": 0.9,
+                               "missing_dependencies": [], "additional_callers": [], "data_flow": {}, "imports": []}
 
-    monkeypatch.setattr(ce.ContextEnhancer, "enhance_unit", _no_work)
+    monkeypatch.setattr(ce.ContextEnhancer, "enhance_unit", _work)
     cp_dir = tmp_path / "enhance_checkpoints"
     cp_dir.mkdir()
     # the member's COMPLETED row is an agent_context row; the foreign rows
@@ -1118,6 +1123,7 @@ def test_the_single_shot_census_classifies_agentic_rows_by_their_own_key(tmp_pat
     enhancer.enhance_dataset(dataset, checkpoint_path=str(cp_dir), workers=1)
     reset_warning_state()
 
+    assert worked == ["y:member"], worked   # #724: enhanced in this mode, not adopted
     delta = getattr(enhancer, "_resume_delta", None)
     assert delta, "the single-shot census missed the foreign rows entirely"
     assert delta["dropped_from_scope"] == 2, delta
@@ -1128,15 +1134,19 @@ def test_the_single_shot_census_classifies_agentic_rows_by_their_own_key(tmp_pat
 
 
 def test_the_agentic_census_classifies_single_shot_rows_by_their_own_key(tmp_path, monkeypatch):
-    """The mirror direction: single-shot rows seen by the agentic path."""
+    """The mirror direction: single-shot rows seen by the agentic path. #724:
+    the member's prior-mode COMPLETED row is not adopted — enhanced here."""
     reset_warning_state()
     import utilities.context_enhancer as ce
     enhancer = ce.ContextEnhancer(binding=_binding(), tracker=TokenTracker())
+    worked = []
 
-    def _no_work(unit, index, binding, tracker, verbose):
-        raise AssertionError("the member is restored; no work is needed")
+    def _work(unit, index, binding, tracker, verbose):
+        worked.append(unit.get("id"))
+        unit["agent_context"] = {"security_classification": "safe"}
+        return unit
 
-    monkeypatch.setattr(ce, "enhance_unit_with_agent", _no_work)
+    monkeypatch.setattr(ce, "enhance_unit_with_agent", _work)
     cp_dir = tmp_path / "enhance_checkpoints"
     cp_dir.mkdir()
     _write_cp(cp_dir, "y", _ss_llm_cp("y:member", False))
@@ -1149,6 +1159,7 @@ def test_the_agentic_census_classifies_single_shot_rows_by_their_own_key(tmp_pat
         repo_path=None, workers=1, checkpoint_path=str(cp_dir))
     reset_warning_state()
 
+    assert worked == ["y:member"], worked   # #724: enhanced in this mode, not adopted
     delta = getattr(enhancer, "_resume_delta", None)
     assert delta, "the agentic census missed the foreign rows entirely"
     assert delta["dropped_from_scope"] == 2, delta

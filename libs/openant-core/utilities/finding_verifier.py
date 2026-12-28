@@ -264,6 +264,30 @@ VERIFICATION_TOOLS = [
 ]
 
 
+def _verify_body_sha(result: dict, code_by_route: dict) -> "str | None":
+    """#724: the body this verification was (or would be) reached on — the
+    code the verifier sends for the unit's route; a digest of it rides the
+    verify row so a later resume can refuse a verdict reached on another
+    body. None when no body is in hand."""
+    import hashlib
+    route_key = result.get("route_key", "unknown")
+    body = code_by_route.get(route_key, "") if code_by_route else ""
+    if not isinstance(body, str) or not body:
+        return None
+    return "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _cp_verify_source_drift(cp_data: dict, current_sha: "str | None") -> bool:
+    """#724: did this verify row verify ANOTHER body of the unit? True when the
+    row records a digest and the fresh body's digest differs (a vanished
+    fresh body is a change, as on the enhance and analyze legs). A row without
+    a digest (pre-#724) restores as before."""
+    recorded = (cp_data or {}).get("source_sha256")
+    if not recorded:
+        return False
+    return recorded != current_sha
+
+
 def _resolve_stage1_finding(result: dict) -> str:
     """Resolve a Stage-1 result's classification for verification.
 
@@ -812,6 +836,7 @@ class FindingVerifier:
         _restored_ok = 0
         _restored_incomplete = 0
         _errored_retried = 0
+        _source_changed = 0   # #724: rows refused because the body changed
         # #802: the current population's keys — the verify census keys the
         # delta on these (the checkpoint rows NOT in this batch are the
         # prior run's rows whose findings left scope).
@@ -820,6 +845,12 @@ class FindingVerifier:
             key = r.get("unit_id") or r.get("route_key", "unknown")
             _current_keys.add(key)
             cp_data = checkpointed.get(key)
+            if cp_data and not _cp_is_error(cp_data) and _cp_verify_source_drift(
+                    cp_data, _verify_body_sha(r, code_by_route)):
+                # #724: the row verified another body of this unit — the fresh
+                # Stage-1 verdict is kept and the unit is re-verified
+                _source_changed += 1
+                cp_data = None
             if cp_data and not _cp_is_error(cp_data):
                 # Restore verification data from checkpoint
                 if "verification" in cp_data:
@@ -938,7 +969,8 @@ class FindingVerifier:
             checkpoint.write_summary(total, _summary_completed, _summary_errors,
                                      _summary_error_breakdown, phase="in_progress",
                                      usage=_usage_dict(), incomplete=_summary_incomplete,
-                                     resume_delta=_resume_delta)
+                                     resume_delta=_resume_delta,
+                                             source_changed=_source_changed)
 
         def _summary_callback(detail, usage=None, error_msg=None,
                              error_info=None):
@@ -986,7 +1018,8 @@ class FindingVerifier:
                 checkpoint.write_summary(total, _summary_completed, _summary_errors,
                                          _summary_error_breakdown, phase="in_progress",
                                          usage=_usage_dict(), incomplete=_summary_incomplete,
-                                         resume_delta=_resume_delta)
+                                         resume_delta=_resume_delta,
+                                             source_changed=_source_changed)
 
         remaining = len(results_to_verify)
         # #542 (the #435 family, PR #472's verify sibling): "already done"
@@ -1014,7 +1047,8 @@ class FindingVerifier:
             checkpoint.write_summary(total, _summary_completed, _summary_errors,
                                      _summary_error_breakdown, phase="done",
                                      usage=_usage_dict(), incomplete=_summary_incomplete,
-                                     resume_delta=_resume_delta)
+                                     resume_delta=_resume_delta,
+                                             source_changed=_source_changed)
 
         # Step 2: Consistency cross-check (barrier — needs all results)
         results = self._check_consistency(results, code_by_route)
@@ -1123,6 +1157,7 @@ class FindingVerifier:
                         "verification": result.get("verification", {}),
                         "finding": result.get("finding", ""),
                         "verification_note": result.get("verification_note", ""),
+                        "source_sha256": _verify_body_sha(result, code_by_route),   # #724
                     }
                     # #286: the adapter-raise error string lives on the
                     # RESULT dict — copy it into the checkpoint so the
@@ -1171,6 +1206,8 @@ class FindingVerifier:
                         "verification": result.get("verification", {}),
                         "finding": result.get("finding", ""),
                         "verification_note": result.get("verification_note", ""),
+                        # #724: the body this verdict was reached on
+                        "source_sha256": _verify_body_sha(result, code_by_route),
                     }
                     # #286: copy the adapter-raise error into the
                     # checkpoint (see the sequential writer's note).

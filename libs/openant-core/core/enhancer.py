@@ -365,6 +365,8 @@ def enhance_dataset(
         # stale-restored intersections (present-only; None on a fresh run
         # or when nothing dropped).
         resume_delta=getattr(enhancer, "_resume_delta", None),
+        # #724: the stale restores this resume refused (present-only)
+        source_changed_not_restored=getattr(enhancer, "_source_stale", 0) or 0,
         # #739: the stamped selection mode (empty = no limit ran)
         limit_mode=_limit_mode,
         usage=usage,

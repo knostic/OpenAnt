@@ -314,8 +314,7 @@ def _run_detection(units, binding: PhaseBinding, json_corrector, app_context, wo
         # adopted; a still-sentinel checkpoint stays adopted too, matching
         # the run's own dataset; only the transition re-analyzes — the
         # sentinel→completed migration off the old hint policy).
-        cp_is_stale = bool(cp_data) and _cp_is_stale(cp_data, unit)
-        if cp_data and not _cp_is_error(cp_data) and not cp_is_stale:
+        if _cp_adoptable(cp_data, unit):
             results[i] = cp_data.get("result", {})
             code_by_route[cp_data.get("route_key", uid)] = cp_data.get("code_for_route", "")
         else:
@@ -486,6 +485,46 @@ def _cp_is_stale(cp_data, unit):
     )
 
 
+def _unit_primary_code(unit):
+    """#724: the unit's code body as the analyze worker routes it (the same
+    extraction the row writer performs for ``code_for_route``)."""
+    code_field = unit.get("code", {})
+    if isinstance(code_field, dict):
+        return code_field.get("primary_code", "")
+    return code_field
+
+
+def _cp_source_drift(cp_data, unit):
+    """#724: did this analyze row analyze ANOTHER body of the unit?
+
+    The row records ``code_for_route`` — the code sent to the model. When
+    both the row's body and the fresh unit's body are non-empty and
+    differ, the row's verdict describes a body that no longer exists (an
+    edited function re-parsed on resume) and must not be adopted: the
+    unit is re-analyzed. A row without a body (pre-#724 rows carry none
+    only when the unit had no code) is adopted as before; a row WITH a
+    body over a fresh unit that has none is a change (not adopted).
+    """
+    recorded = (cp_data or {}).get("code_for_route")
+    if not isinstance(recorded, str) or not recorded:
+        return False
+    current = _unit_primary_code(unit)
+    if not isinstance(current, str) or not current:
+        # r4-F1 (mirrors the enhance path's r1-F3): the row analyzed a body;
+        # a fresh unit with nothing left to analyze is a change, not a match
+        return True
+    return recorded != current
+
+
+def _cp_adoptable(cp_data, unit):
+    """#724: the ONE adoption predicate — a completed, current row whose
+    analyzed body is the unit's current body. Errored rows, sentinel-stale
+    rows (#611) and rows that analyzed another body of the unit are NOT
+    adopted (the unit is re-analyzed)."""
+    return bool(cp_data) and not _cp_is_error(cp_data) \
+        and not _cp_is_stale(cp_data, unit) and not _cp_source_drift(cp_data, unit)
+
+
 def _cp_is_error(cp_data):
     """Is this checkpointed unit an error (must be re-analyzed, not adopted)?
 
@@ -555,7 +594,10 @@ def _seed_summary(existing: dict, unit_ids: frozenset | set | None = None,
         # errored-row gate below).
         _stale = bool(
             units is not None and _id in _unit_by_id
-            and _cp_is_stale(_cp, _unit_by_id[_id]))
+            and (_cp_is_stale(_cp, _unit_by_id[_id])
+                 # #724: a row that analyzed another body of the unit is
+                 # re-analyzed too — never seeded as completed
+                 or _cp_source_drift(_cp, _unit_by_id[_id])))
         if (not _stale
                 and not analyze_result_is_error(_cp.get("result") or {})):
             completed += 1
@@ -892,6 +934,17 @@ def run_analysis(
     # verify's verification.incomplete or enhance's INCOMPLETE_CLASSIFICATION.
     # The third bucket stays 0 here but is still emitted for shape consistency.
     _summary_incomplete = 0
+    # #724: the rows the adoption loop will refuse because the unit's body
+    # changed (counted here from the same predicate, before the first
+    # summary write; present-only when nothing drifted)
+    _adopt_stats: dict = {"source_changed": 0}
+    if _existing:
+        _rows = _existing
+        for _u in units:
+            _r = _rows.get(_u.get("id", "unit"))
+            if _r and not _cp_is_error(_r) and not _cp_is_stale(_r, _u) \
+                    and _cp_source_drift(_r, _u):
+                _adopt_stats["source_changed"] += 1
     _seed = _seed_summary(_existing, {u.get("id") for u in units},
                           units=units)
     _summary_completed = _seed["completed"]
@@ -963,7 +1016,8 @@ def run_analysis(
     checkpoint.write_summary(total, _summary_completed, _summary_errors,
                              _summary_error_breakdown, phase="in_progress",
                              usage=_usage_dict(), incomplete=_summary_incomplete,
-                             resume_delta=_resume_delta)
+                             resume_delta=_resume_delta,
+                             source_changed=_adopt_stats.get("source_changed", 0))
 
     def _summary_callback(finding, usage=None, error_msg=None,
                          error_info=None):
@@ -992,7 +1046,8 @@ def run_analysis(
         checkpoint.write_summary(total, _summary_completed, _summary_errors,
                                  _summary_error_breakdown, phase="in_progress",
                                  usage=_usage_dict(), incomplete=_summary_incomplete,
-                                 resume_delta=_resume_delta)
+                                 resume_delta=_resume_delta,
+                             source_changed=_adopt_stats.get("source_changed", 0))
 
     # --- Stage 1: Detection ---
     results, code_by_route = _run_detection(
@@ -1107,7 +1162,8 @@ def run_analysis(
             checkpoint.write_summary(total, _summary_completed, _summary_errors,
                                      _summary_error_breakdown, phase="in_progress",
                                      usage=_usage_dict(), incomplete=_summary_incomplete,
-                                 resume_delta=_resume_delta)
+                                 resume_delta=_resume_delta,
+                             source_changed=_adopt_stats.get("source_changed", 0))
 
             # Update checkpoint
             if checkpoint is not None:
@@ -1128,7 +1184,8 @@ def run_analysis(
     checkpoint.write_summary(total, _summary_completed, _summary_errors,
                              _summary_error_breakdown, phase="done",
                              usage=_usage_dict(), incomplete=_summary_incomplete,
-                             resume_delta=_resume_delta)
+                             resume_delta=_resume_delta,
+                             source_changed=_adopt_stats.get("source_changed", 0))
 
     tracking.log_usage("Stage 1", _phase_baseline)
 
