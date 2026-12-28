@@ -119,10 +119,10 @@ def load_json(path: str) -> dict:
 
 
 def extract_file(unit_id: str) -> str:
-    """Extract file path from unit ID."""
-    if ':' in unit_id:
-        return unit_id.rsplit(':', 1)[0]
-    return unit_id
+    """Extract file path from unit ID (#719: the FIRST colon — the
+    unit_generator's contract; the function part may carry colons)."""
+    from core.analysis_core import split_unit_id
+    return split_unit_id(unit_id)[0]
 
 
 def get_stage1_verdict(result: dict) -> str:

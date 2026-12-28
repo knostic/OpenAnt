@@ -268,7 +268,8 @@ class GroundTruthChallenger:
         self,
         route_key: str,
         code: str,
-        model_result: dict
+        model_result: dict,
+        endpoint: str | None = None,
     ) -> ChallengeResult:
         """
         Challenge a potential false positive.
@@ -286,7 +287,7 @@ class GroundTruthChallenger:
         print(f"      Challenging FP: {route_key}", file=sys.stderr)
 
         prompt = get_fp_challenge_prompt(
-            route_key=route_key,
+            route_key=endpoint or route_key,
             code=code,
             model_reasoning=model_result.get("reasoning", ""),
             model_vulnerabilities=model_result.get("vulnerabilities", [])
@@ -339,7 +340,8 @@ class GroundTruthChallenger:
         route_key: str,
         code: str,
         ground_truth_vuln_type: str,
-        ground_truth_description: str = None
+        ground_truth_description: str = None,
+        endpoint: str | None = None,
     ) -> ChallengeResult:
         """
         Challenge a potential false negative.
@@ -359,7 +361,7 @@ class GroundTruthChallenger:
         print(f"      Code length: {len(code)} chars", file=sys.stderr)
 
         prompt = get_fn_challenge_prompt(
-            route_key=route_key,
+            route_key=endpoint or route_key,
             code=code,
             ground_truth_vuln_type=ground_truth_vuln_type,
             ground_truth_description=ground_truth_description
@@ -450,6 +452,13 @@ class GroundTruthChallenger:
             route_key = result.get("route_key")
             if not route_key or route_key not in ground_truths:
                 continue
+            # #719 (the r3-F3 catch): the arbitration PROMPT names the
+            # endpoint by its DISPLAY form (METHOD:path — the pre-#719
+            # prompt bytes); the result's route_key is the unit id now.
+            # The print line and the ChallengeResult keep the identity.
+            _ri = result.get("route_info") or {}
+            _endpoint = (f"{_ri.get('method', 'GET')}:{_ri.get('path', '/unknown')}"
+                         if _ri else route_key)
 
             gt = ground_truths[route_key]
             gt_vulnerable = gt.get("vulnerable", False)
@@ -458,7 +467,8 @@ class GroundTruthChallenger:
             # Check for false positive (model: VULNERABLE, GT: SAFE)
             if model_verdict == "VULNERABLE" and not gt_vulnerable:
                 code = code_by_route.get(route_key, "")
-                challenge = self.challenge_false_positive(route_key, code, result)
+                challenge = self.challenge_false_positive(route_key, code, result,
+                                                           endpoint=_endpoint)
                 challenges["false_positives"].append(challenge.__dict__)
                 challenges["summary"]["total_fp_challenged"] += 1
 
@@ -474,7 +484,9 @@ class GroundTruthChallenger:
                 code = code_by_route.get(route_key, "")
                 vuln_type = gt.get("type", "Unknown")
                 vuln_description = gt.get("description", None)
-                challenge = self.challenge_false_negative(route_key, code, vuln_type, vuln_description)
+                challenge = self.challenge_false_negative(route_key, code, vuln_type,
+                                                           vuln_description,
+                                                           endpoint=_endpoint)
                 challenges["false_negatives"].append(challenge.__dict__)
                 challenges["summary"]["total_fn_challenged"] += 1
 
