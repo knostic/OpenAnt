@@ -172,10 +172,17 @@ def test_all_trusted_cli_persona_is_unchanged():
     assert CLI_RULE_MARK in out, "the all-trusted CLI keeps the local-access rule"
 
 
-def test_none_context_persona_is_unchanged():
+def test_none_context_persona_is_recontracted_by_720():
+    """#720 replaces the #621 None-arm contract: the pre-#621 browser-only
+    persona and the local-access rule rejected local-process findings on
+    persona grounds when no application context existed. The None arm now
+    renders PERSONA_NO_CONTEXT and carries no local-access rule (the
+    with-context arms above stay byte-identical)."""
+    from prompts.verification_prompts import PERSONA_NO_CONTEXT  # noqa: PLC0415
     out = get_verification_prompt(CODE, "vulnerable", "av", "r", app_context=None)
-    assert BARE_PERSONA_MARK in out
-    assert CLI_RULE_MARK in out, "the None context keeps the local-access rule"
+    assert PERSONA_NO_CONTEXT in out
+    assert BARE_PERSONA_MARK not in out
+    assert CLI_RULE_MARK not in out, "no context at all no longer fires the local-access rule (#720)"
 
 
 def test_remote_web_app_persona_is_bare_and_rule_dropped():
@@ -293,7 +300,7 @@ def test_attacker_model_descriptor_kinds():
     d_tm = attacker_model_descriptor(threat_model_ctx())
     assert d_tm["kind"] == "threat_model"
     d_none = attacker_model_descriptor(None)
-    assert d_none["kind"] == "browser_only"
+    assert d_none["kind"] == "no_context"  # #720: the None arm is no longer the browser model
 
 
 def test_verify_step_summary_carries_attacker_model_present_only():
