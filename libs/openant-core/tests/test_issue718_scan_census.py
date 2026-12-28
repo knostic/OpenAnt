@@ -931,3 +931,103 @@ def test_the_retry_loop_write_carries_the_census(tmp_path, monkeypatch):
     # (the LAST write is unit a's SUCCESSFUL retry write)
     assert summary.get("not_analyzed", {}).get("diff_filter") == 1, summary
 
+
+
+# ---------------------------------------------------------------------------
+# B1 (the PR#890 review catch): the TERMINAL scan-status summary
+# ---------------------------------------------------------------------------
+
+def test_the_terminal_scan_summary_states_the_census(
+        tmp_path, monkeypatch, capsys):
+    """B1: the surface #718 names FIRST ("the scan status") — the
+    `SCAN COMPLETE` block an operator actually watches. Before this, a
+    scan that dropped 4 + 1 + 1 units and errored 3 printed only
+    "Units analyzed: 3", byte-identical to a 3-unit repo analyzed in
+    full: the issue's own falsifier, live on its own named surface."""
+    import os
+    repo = str(tmp_path / "repo")
+    os.makedirs(repo)
+    with open(os.path.join(repo, "a.py"), "w") as fh:
+        fh.write("def f(): pass\n")
+    out = str(tmp_path / "out")
+    os.makedirs(out)
+    census = {
+        "diff_filter": 4,
+        "exploitable_filter": {"count": 1, "unclassified": 1},
+        "limit": 1,
+        "errors": {"context_overflow": 1, "quota": 2},
+        "incomplete": 1,
+    }
+    _scan_with_stubbed_analysis(repo, out, monkeypatch, census)
+    err = capsys.readouterr().err
+    block = err[err.index("SCAN COMPLETE"):]
+    assert "Not analyzed:" in block, block
+    # every class, with its count — on the terminal, not only in the JSON
+    for want in ("diff filter: 4", "exploitable filter 1 (1 unclassified)",
+                 "limit truncation: 1",
+                 "errored (context_overflow: 1, quota: 2)",
+                 "no verdict: 1"):
+        assert want in block, (want, block)
+    # and the line rides WITH the coverage number it qualifies
+    assert block.index("Units analyzed:") < block.index("Not analyzed:")
+    assert block.index("Not analyzed:") < block.index("Vulnerable:")
+
+
+def test_the_clean_terminal_scan_summary_gains_no_line(
+        tmp_path, monkeypatch, capsys):
+    """The present-only counterpart (the #602 contract): a fully-analyzed
+    scan's terminal block gains NOTHING — no fabricated zero, no empty
+    "Not analyzed:" tail."""
+    import os
+    repo = str(tmp_path / "repo")
+    os.makedirs(repo)
+    with open(os.path.join(repo, "a.py"), "w") as fh:
+        fh.write("def f(): pass\n")
+    out = str(tmp_path / "out")
+    os.makedirs(out)
+    _scan_with_stubbed_analysis(repo, out, monkeypatch, None)
+    block = capsys.readouterr().err
+    block = block[block.index("SCAN COMPLETE"):]
+    assert "Not analyzed" not in block, block
+
+
+def test_the_terminal_summary_never_fabricates_from_a_hostile_summary(
+        monkeypatch, capsys):
+    """The reader, not the writer, is the guard: a hand-edited step
+    summary (negatives, bools, a non-dict census, an unknown class) makes
+    the terminal print NOTHING, never a fabricated count."""
+    from core import scanner
+    from core.schemas import ScanResult, AnalysisMetrics
+
+    for hostile in (
+            {"not_analyzed": {"diff_filter": -3, "limit": True,
+                              "errors": {"quota": -1}, "made_up": 9}},
+            {"not_analyzed": []},
+            {"not_analyzed": {"errors": {}}},
+            {},
+    ):
+        r = ScanResult(output_dir="/tmp/x",
+                       metrics=AnalysisMetrics(total=3))
+        r.step_reports = [{"step": "analyze", "summary": hostile}]
+        scanner._print_summary(r)
+        block = capsys.readouterr().err
+        assert "Not analyzed" not in block, (hostile, block)
+
+
+def test_the_terminal_wording_matches_the_human_summary_block():
+    """The anti-drift pin: the terminal renderer and the human summary's
+    "Pipeline Statistics" block state the SAME reason list in the SAME
+    words for the SAME census — the two must never diverge into two
+    different stories about one scan."""
+    from core.scan_census import format_census_human
+    from report.generator import _summary_statistics_block
+    census = {"diff_filter": 4,
+              "exploitable_filter": {"count": 1, "unclassified": 1},
+              "limit": 2, "errors": {"context_overflow": 1, "quota": 1},
+              "incomplete": 1}
+    line = format_census_human(census)
+    block = _summary_statistics_block({"pipeline_stats":
+                                       {"not_analyzed": census}})
+    assert f"- Not analyzed: {line}\n" in block, (line, block)
+    assert format_census_human({}) == ""
+    assert format_census_human(None) == ""

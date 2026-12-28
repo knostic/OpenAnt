@@ -212,3 +212,43 @@ def merge_census(inherited: dict, own: dict) -> dict:
             if merged["count"] > 0:
                 out["exploitable_filter"] = merged
     return out
+
+
+def format_census_human(census: dict) -> str:
+    """Render a census as ONE human-readable reason list — the phrasing the
+    Python human-facing surfaces already use (report/generator.py's
+    "Pipeline Statistics" block): ``diff filter: 4; limit truncation: 3;
+    errored (context_overflow: 1, quota: 1)``.
+
+    #718 B1 (the PR#890 review catch): the TERMINAL scan-status summary
+    (``core/scanner.py:_print_summary``) printed only "Units analyzed: N"
+    — a scan that dropped units read IDENTICAL to one that analyzed
+    everything on the surface the operator actually watches, which is the
+    issue's own falsifier and a surface #718 names ("the scan status").
+    The renderer lives HERE, beside the builder and the reader, so the
+    terminal cannot drift from the artifact surfaces: the counts are the
+    reader's (``census_from_step_summary``) and the wording is the human
+    summary's, pinned by a test.
+
+    Returns "" for an empty/non-dict census (present-only, the #602
+    contract: a fully-analyzed scan prints no line at all).
+    """
+    if not isinstance(census, dict) or not census:
+        return ""
+    parts = []
+    for k, v in census.items():
+        if k == "exploitable_filter" and isinstance(v, dict):
+            d = f"exploitable filter {v.get('count', 0)}"
+            u = v.get(SENTINEL_UNCLASSIFIED)
+            if isinstance(u, int) and not isinstance(u, bool) and u > 0:
+                d += f" ({u} unclassified)"
+            parts.append(d)
+        elif k == "errors" and isinstance(v, dict):
+            errs = ", ".join(f"{kk}: {vv}" for kk, vv in v.items())
+            parts.append(f"errored ({errs})")
+        elif isinstance(v, int) and not isinstance(v, bool):
+            label = {"diff_filter": "diff filter",
+                     "limit": "limit truncation",
+                     "incomplete": "no verdict"}.get(k, k)
+            parts.append(f"{label}: {v}")
+    return "; ".join(parts)

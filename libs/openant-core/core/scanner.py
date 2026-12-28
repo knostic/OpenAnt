@@ -23,7 +23,8 @@ from typing import Any, Dict
 import sys
 from pathlib import Path
 
-from core.scan_census import census_from_step_summary
+from core.scan_census import (census_from_step_summary,
+                             format_census_human)
 from core.schemas import (
     ScanResult, AnalysisMetrics, StepReport, verify_step_summary,
     dynamic_test_step_summary,
@@ -2443,6 +2444,23 @@ def _print_summary(result: ScanResult) -> None:
     print("SCAN COMPLETE", file=sys.stderr)
     print("=" * 60, file=sys.stderr)
     print(f"  Units analyzed: {result.metrics.total}", file=sys.stderr)
+    # #718 B1 (the PR#890 review catch): the not-analyzed census rides the
+    # line it qualifies. "Units analyzed: N" alone made a scan that dropped
+    # units (the diff filter, --limit truncation, the per-reason error
+    # buckets) read IDENTICAL to a scan of N units analyzed in full — the
+    # issue's own falsifier, on the surface it names first ("the scan
+    # status"). The counts are the ANALYZE step report's own census, read
+    # back through the validating reader (a hostile/hand-edited step
+    # summary never fabricates a count), and the wording is the human
+    # summary's. PRESENT-ONLY: a fully-analyzed scan prints no line, so a
+    # clean run's terminal output stays byte-identical (the #602 contract).
+    _census = {}
+    for _sr in (result.step_reports or []):
+        if isinstance(_sr, dict) and str(_sr.get("step")) == "analyze":
+            _census = census_from_step_summary(_sr.get("summary") or {})
+    _census_line = format_census_human(_census)
+    if _census_line:
+        print(f"  Not analyzed:   {_census_line}", file=sys.stderr)
     print(f"  Vulnerable:     {result.metrics.vulnerable}", file=sys.stderr)
     print(f"  Bypassable:     {result.metrics.bypassable}", file=sys.stderr)
     print(f"  Protected:      {result.metrics.protected}", file=sys.stderr)
