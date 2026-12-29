@@ -500,7 +500,16 @@ def _load_reachability_metadata(scan_dir: str) -> dict | None:
     numeric_present: set[str] = set()
     pruned_by_file: dict = {}
     strings: dict[str, str] = {}
+    guard_sum: dict = {}   # #722: the orphan guard's counters, summed (scanner parity)
     for lang, rec in records.items():
+        og = rec.get("orphan_guard")
+        if isinstance(og, dict):
+            for gk in ("would_prune_units", "orphan_roots", "retained_units",
+                       "pruned_after_guard"):
+                gv = og.get(gk)
+                if isinstance(gv, int) and not isinstance(gv, bool):
+                    guard_sum[gk] = guard_sum.get(gk, 0) + gv
+            guard_sum["languages"] = guard_sum.get("languages", 0) + 1
         kept = rec.get("reachable_units")
         if isinstance(kept, int) and not isinstance(kept, bool):
             reachable_total += kept
@@ -573,6 +582,8 @@ def _load_reachability_metadata(scan_dir: str) -> dict | None:
     for k in numeric_keys:
         if k in numeric_present:
             agg[k] = numeric_sums[k]
+    if guard_sum:
+        agg["orphan_guard"] = guard_sum   # present-only (the scanner's aggregate shape)
     if pruned_by_file:
         # N4 (the fable-r2 catch): the scanner's own aggregate caps this at
         # the top 20 files (scanner.py:205) — match it so the merge path
@@ -1211,6 +1222,12 @@ def build_pipeline_output(
         _oa = _reach.get("orphan_advisory")
         if isinstance(_oa, str) and _oa:
             _reach_telemetry["orphan_advisory"] = _oa
+        # #722: the orphan guard's decision (its counters) rides the
+        # telemetry present-only, so the deliverable explains a kept set
+        # the seeds alone do not reach.
+        _og = _reach.get("orphan_guard")
+        if isinstance(_og, dict):
+            _reach_telemetry["orphan_guard"] = _og
     elif total_units > 0 and (processing_level or "").lower() not in ("", "all", "none"):
         reachability_warnings.append(
             f"Reachability filtering was requested (level={processing_level!r}) "
