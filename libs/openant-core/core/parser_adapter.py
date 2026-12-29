@@ -31,7 +31,12 @@ from core.language_registry import (
 from core.schemas import ParseResult
 from utilities.child_interp import child_interpreter_env
 from utilities.file_io import open_utf8, read_json, write_json
-from utilities.prune_telemetry import compute_prune_telemetry
+from utilities.prune_telemetry import (
+    borrowed_guard_record,
+    compute_prune_telemetry,
+    merge_guard_record,
+    orphan_root_retention,
+)
 
 # Root of openant-core (where parsers/ lives)
 _CORE_ROOT = Path(__file__).parent.parent
@@ -529,6 +534,11 @@ def apply_reachability_filter(
     # Detect entry points structurally, then seed with any extras (e.g. LLM-promoted).
     detector = EntryPointDetector(functions, call_graph)
     entry_points = detector.detect_entry_points()
+    # #722 / r3-F1: the DETECTOR-ONLY seed set, before any library union — the
+    # smallest seed set this filter can run with; its guard retention is
+    # unioned into every library-mode run so that adding seeds (library
+    # seeds or LLM extras) can never shrink the kept set.
+    _detector_only_eps = set(entry_points)
     # #602: the STRUCTURAL baseline (detector + library seeds, WITHOUT the
     # LLM-promoted extras) is a SIDE COMPUTATION on a copy, inserted before
     # the union — the union below is unchanged, and the seed unions are set
@@ -561,6 +571,10 @@ def apply_reachability_filter(
             _baseline_unmeasurable = "no_real_structural_seeds"
     if extra_entry_points:
         entry_points = entry_points | extra_entry_points
+    # #722 / r4-F3: the extras WITHOUT the library seeds — the third seed
+    # subset whose retention rides along when both are present, so turning
+    # library mode on can never shrink the kept set of an extras run either.
+    _extras_without_library_eps = set(entry_points)
     # Library-mode (opt-in): the public API is the entry surface. Union-only —
     # never demotes a structurally-detected app entry point, so an app scan with
     # the flag on can only gain reachable units, never lose one.
@@ -569,6 +583,53 @@ def apply_reachability_filter(
 
     units = dataset.get("units", [])
     original_count = len(units)
+
+    # #722 / r3-F1: the guard must be MONOTONE in seeds against the FIXED
+    # seed-subset baselines (r9-N1 / r10-N1 name the exact claim): a run
+    # whose seeds are a SUPERSET of a MEASURED baseline (the structural
+    # baseline — detector + library seeds, without the LLM extras — when a
+    # real structural frontier exists; the detector-only closure under
+    # library mode; the extras without the library seeds when both are
+    # present) never keeps fewer units than that baseline. The extras shrink
+    # the candidate set and move the rate, so the combined guard alone could
+    # go silent and prune the roots the baseline's run had kept. (When every
+    # structural seed is synthetic the structural-only run is the keep-all
+    # pass-through and the extras can only narrow — #602, the
+    # no_real_structural_seeds case; and between two arbitrary extras sets the
+    # kept set is not monotone; production runs one extras set per scan.) The
+    # retention joins the kept set below and the #602 baseline (r3-F2: a unit
+    # the structural pass keeps through the guard is never an LLM gain).
+    _unit_ids = {u.get("id", "") for u in units}
+    # the seed-subset baselines whose guard retention rides along: the
+    # structural baseline (detector + library seeds, when LLM extras are
+    # present — the #602 counterfactual, which is the structural pass AS IT
+    # RUNS, guard included) and the detector-only closure (library mode)
+    _baseline_retentions = {}
+    if _baseline_ids is not None:
+        _r, _g = orphan_root_retention(
+            _unit_ids - _baseline_ids, call_graph, reverse_call_graph,
+            reachable_ids=_baseline_ids)
+        _baseline_retentions["structural"] = (_r, _g)
+        _baseline_ids = set(_baseline_ids) | _r
+    if library_mode and real_entry_point_ids(_detector_only_eps, functions):
+        _detector_ids = ReachabilityAnalyzer(
+            functions=functions, reverse_call_graph=reverse_call_graph,
+            entry_points=_detector_only_eps).get_all_reachable()
+        _r, _g = orphan_root_retention(
+            _unit_ids - _detector_ids, call_graph, reverse_call_graph,
+            reachable_ids=_detector_ids)
+        _baseline_retentions["detector_only"] = (_r, _g)
+        # the library-mode run WITHOUT extras keeps this retention too, so
+        # it belongs to the structural pass's kept set (r4-F1)
+        if _baseline_ids is not None:
+            _baseline_ids = set(_baseline_ids) | _r
+    if library_mode and extra_entry_points and real_entry_point_ids(_extras_without_library_eps, functions):
+        _x_ids = ReachabilityAnalyzer(
+            functions=functions, reverse_call_graph=reverse_call_graph,
+            entry_points=_extras_without_library_eps).get_all_reachable()
+        _r, _g = orphan_root_retention(
+            _unit_ids - _x_ids, call_graph, reverse_call_graph, reachable_ids=_x_ids)
+        _baseline_retentions["extras_without_library"] = (_r, _g)
 
     # Empty-seed safety-net: a zero entry-point seed would prune EVERY unit
     # (the BFS frontier starts empty), silently emptying the dataset and
@@ -633,12 +694,55 @@ def apply_reachability_filter(
     )
     reachable_ids = reachability.get_all_reachable()
 
+    # #722: the orphan-rate guard — the #301 advisory's fire condition as a
+    # decision input. A would-be-pruned set that is mostly orphans (no
+    # non-self caller) is a call graph missing its edges, not proof of
+    # unreachability: every orphan root and its forward closure is RETAINED
+    # instead of pruned. Below the floor or at/below the rate the kept set is
+    # byte-identical to before. The decision is recorded on its own key.
+    _pre_guard_reachable = set(reachable_ids)
+    _run_candidates = _unit_ids - _pre_guard_reachable
+    _guard_retain, _orphan_guard = orphan_root_retention(
+        _run_candidates,
+        call_graph, reverse_call_graph, reachable_ids=reachable_ids)
+    if _orphan_guard is not None:
+        reachable_ids = reachable_ids | _guard_retain
+    # the baselines' retentions ride along (monotonicity in seeds): a seed
+    # superset never keeps fewer units than the run it was derived from
+    _baseline_retain = set()
+    _fired_baselines = {name: g for name, (_r, g) in _baseline_retentions.items() if g is not None}
+    for _r, _g in _baseline_retentions.values():
+        _baseline_retain |= _r
+    reachable_ids = reachable_ids | _baseline_retain
+    if _orphan_guard is not None:
+        if _fired_baselines:
+            # r6-F1: the outcome keys describe the RUN (own ∪ baseline retention
+            # over the run's candidates); the own pass's numbers stay labelled
+            _orphan_guard = merge_guard_record(
+                _orphan_guard, _run_candidates, _guard_retain, _baseline_retain,
+                {name: g["retained_units"] for name, g in _fired_baselines.items()})
+    elif _fired_baselines:
+        # r5-F1: the run's own guard was silent — the record describes THIS
+        # run (its own would-be prune, what rode along, what remains) and
+        # carries the counterfactual pass's numbers under baseline_record
+        _first = next(iter(_fired_baselines))
+        # r7-F4 / r8-F1: the run's own pre-guard asymmetry class is counted
+        # here too, so the graph bug stays loud on the borrowed path
+        _orphan_guard = borrowed_guard_record(
+            _run_candidates, _baseline_retain, _first, _fired_baselines[_first],
+            pre_guard_reachable=_pre_guard_reachable, call_graph=call_graph)
+        _orphan_guard["baseline_retained_units"] = {name: g["retained_units"] for name, g in _fired_baselines.items()}
+
     # Filter dataset units and stamp reachability tags
     filtered_units = []
     for u in units:
         unit_id = u.get("id", "")
         if unit_id in reachable_ids:
             u["reachable"] = True
+            # r5-F3: the marker names the units the GUARD kept — not ones the
+            # seeds already reached (a library seed is a root in a baseline)
+            if (unit_id in _guard_retain or unit_id in _baseline_retain) and unit_id not in _pre_guard_reachable:
+                u["orphan_guard_retained"] = True
             # Preserve any is_entry_point=True already set (e.g. by LLM stage).
             u["is_entry_point"] = (unit_id in entry_points) or u.get("is_entry_point", False)
             if unit_id in entry_points and not u.get("entry_point_reason"):
@@ -666,6 +770,10 @@ def apply_reachability_filter(
         # #738: the seeding mode, same as the keep-all branch's record.
         "library_mode": bool(library_mode),
     }
+    if _orphan_guard is not None:
+        # #722: the decision on its own key, present-only (absence reads as
+        # "the guard did not fire").
+        _filter_rec["orphan_guard"] = _orphan_guard
     # #602: the decomposition — units_newly_reachable is derived from the
     # counterfactual baseline (the DATASET units the combined seeds retain
     # that the structural-only closure does NOT), making the promoted-vs-
@@ -676,9 +784,14 @@ def apply_reachability_filter(
     if _baseline_ids is not None:
         _filter_rec["structural_reachable_units"] = sum(
             1 for u in units if u.get("id", "") in _baseline_ids)
+        # #722: a guard-retained unit is the guard's doing, never an LLM gain
+        # (r8-F2: such units are a third bucket outside the two #602 keys —
+        # the guard record's retained_units names them).
         _filter_rec["units_newly_reachable"] = sum(
             1 for u in filtered_units
-            if u.get("id", "") not in _baseline_ids)
+            if u.get("id", "") not in _baseline_ids
+            and u.get("id", "") not in _guard_retain
+            and u.get("id", "") not in _baseline_retain)   # r7-F2: any guard retention
     elif _baseline_unmeasurable is not None:
         # The synthetic-only case — the most-informative decomposition:
         # the LLM extras were the ONLY real seeds. The keys stay absent;
@@ -723,7 +836,7 @@ def apply_reachability_filter(
     # advisory needs to stay readable when the prune set is small (library mode).
     _extra, _asym_warning, _orphan_advisory = compute_prune_telemetry(
         reachable_ids, sorted(_pruned_ids), call_graph, reverse_call_graph, output_dir,
-        total_parsed_units=original_count)
+        total_parsed_units=original_count, orphan_guard=_orphan_guard)
     _rf.update(_extra)
     # #520 (the fable+astra fold): with the advisory on its own key, the
     # reserved ``warning`` slot belongs to the correctness signals — the

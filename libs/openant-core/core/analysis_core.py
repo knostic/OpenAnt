@@ -344,6 +344,60 @@ def parse_response(response: str) -> dict:
     }
 
 
+def split_unit_id(unit_id: str) -> tuple[str, str]:
+    """#719: split a unit identity into ``(file, function)`` on the FIRST
+    colon — the unit_generator's documented contract (the file path
+    carries no colon; the FUNCTION part may: the real JS route unit id
+    is ``mfa-config.js:express(GET:/identity/group/:id:3:0)``).
+
+    The last-colon splits (``rsplit(':', 1)``) the display consumers
+    used break on that shape — the file column read
+    ``mfa-config.js:express(GET:/identity/group/:id:3`` and the function
+    ``0)``. Pre-#719 the route branch's ``METHOD:path`` key masked this
+    (the garbage read ``GET`` / ``/path`` instead); the identity fix
+    exposes the real ids, so the split must follow the contract.
+    """
+    if ":" in unit_id:
+        return unit_id.split(":", 1)[0], unit_id.split(":", 1)[1]
+    return unit_id, unit_id
+
+
+def _route_identity(unit: dict) -> tuple[str, str, str, dict | None]:
+    """#719: a route unit's IDENTITY is its unit id (``file:function``) —
+    the HTTP route is display metadata.
+
+    Before this the route branch keyed ``route_key`` on
+    ``METHOD:path``, discarding the file component everywhere
+    downstream: two files registering the same route collided in
+    ``code_by_route`` (last writer wins — Stage 2 verified the OTHER
+    file's code against a finding), the reporter parsed
+    ``location.file="GET"``, and every ``units_by_id.get(route_key)``
+    join missed route rows. The unit id already carries the stable
+    identity on every route row; the route now rides beside it as
+    ``route_info`` (present-only on route units).
+
+    Returns ``(route_key, route_display, handler, route_info)`` where
+    ``route_display`` is the METHOD:path string the analysis prompt's
+    context line has always carried (byte-identical prompts — the fix
+    changes no prompt).
+    """
+    route = unit.get("route") or {}
+    unit_id = unit.get("id", "unknown")
+    if route:
+        route_key = unit_id
+        route_display = (f"{route.get('method', 'GET')}:"
+                         f"{route.get('path', '/unknown')}")
+        handler = route.get("handler", "main")
+        route_info = {"method": route.get("method", "GET"),
+                      "path": route.get("path", "/unknown")}
+    else:
+        route_key = unit_id
+        route_display = route_key
+        handler = route_key.split(":")[-1] if ":" in route_key else route_key
+        route_info = None
+    return route_key, route_display, handler, route_info
+
+
 def analyze_unit(
     binding: PhaseBinding,
     unit: dict,
@@ -392,15 +446,10 @@ def analyze_unit(
     security_classification = agent_context.get("security_classification")
     classification_reasoning = agent_context.get("classification_reasoning")
 
-    # Get route info
-    route = unit.get("route") or {}
-    if route:
-        route_key = f"{route.get('method', 'GET')}:{route.get('path', '/unknown')}"
-        handler = route.get("handler", "main")
-    else:
-        # Non-route unit: use unit ID as identifier
-        route_key = unit.get("id", "unknown")
-        handler = route_key.split(":")[-1] if ":" in route_key else route_key
+    # Get route info (#719: the identity is the unit id; the route is
+    # display metadata — the extracted helper keeps the prompt bytes
+    # identical while the joins key on the stable identity)
+    route_key, route_display, handler, route_info = _route_identity(unit)
 
     # Language defaults to "code" for generic code block formatting
     language = "code"
@@ -412,7 +461,7 @@ def analyze_unit(
         print(f"      Reviewing context for missing files...")
         enhanced_code, enhanced_files = context_reviewer.enhance_context(
             code=code,
-            route=route_key,
+            route=route_display,
             handler=handler,
             files_included=files_included
         )
@@ -427,7 +476,7 @@ def analyze_unit(
     prompt = get_analysis_prompt(
         code=code,
         language=language,
-        route=route_key,
+        route=route_display,
         files_included=files_included,
         security_classification=security_classification,
         classification_reasoning=classification_reasoning,
@@ -470,6 +519,10 @@ def analyze_unit(
             result = corrected
 
     result["route_key"] = route_key
+    # #719: the HTTP route as display metadata (present-only on route
+    # units — the identity is route_key; this is what a UI shows)
+    if route_info:
+        result["route_info"] = route_info
     result["elapsed_seconds"] = elapsed
     result["prompt_length"] = len(prompt)
     result["response_length"] = len(response)

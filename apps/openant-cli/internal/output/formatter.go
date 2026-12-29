@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/fatih/color"
+	"github.com/knostic/open-ant-cli/internal/report"
 	"github.com/knostic/open-ant-cli/internal/types"
 )
 
@@ -514,6 +515,41 @@ func PrintBuildOutputSummary(data map[string]any) {
 	fmt.Println()
 }
 
+// notAnalyzedFromEnvelope reads the ANALYZE step's not-analyzed census out
+// of the scan envelope (`data.step_reports[].summary.not_analyzed`, the
+// shape `ScanResult.to_dict()` already ships) and renders it with the one
+// renderer every other Go surface uses — report.StepReport.
+// NotAnalyzedDetails. Every layer is type-asserted: a missing, hand-edited
+// or wrongly-shaped envelope yields "" and prints nothing, never a
+// fabricated count. The analyze row is the authority (the Python side
+// copies that census onto the synthetic `scan` row too; taking the analyze
+// row keeps the terminal to ONE statement of the figure).
+func notAnalyzedFromEnvelope(data map[string]any) string {
+	steps, ok := data["step_reports"].([]any)
+	if !ok {
+		return ""
+	}
+	for _, raw := range steps {
+		sr, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := sr["step"].(string); name != "analyze" {
+			continue
+		}
+		summary, ok := sr["summary"].(map[string]any)
+		if !ok {
+			continue
+		}
+		census, ok := summary["not_analyzed"].(map[string]any)
+		if !ok {
+			continue
+		}
+		return report.StepReport{NotAnalyzed: census}.NotAnalyzedDetails()
+	}
+	return ""
+}
+
 // PrintScanSummaryV2 outputs a formatted summary of scan results using the
 // updated pipeline output schema (Phase 9+).
 func PrintScanSummaryV2(data map[string]any) {
@@ -551,6 +587,21 @@ func PrintScanSummaryV2(data map[string]any) {
 	verified := intFromAny(metrics["verified"])
 
 	PrintKeyValue("Total units analyzed", fmt.Sprintf("%d", total))
+
+	// #718 B1 (the PR#890 review catch): the not-analyzed census, beside
+	// the coverage number it qualifies. "Total units analyzed: N" alone
+	// made a scan that dropped units (the diff filter, --limit truncation,
+	// the per-reason error buckets) read IDENTICAL to a scan of N units
+	// analyzed in full — the issue's own falsifier, on the terminal the
+	// operator actually watches. The counts already ride the envelope
+	// (ScanResult.to_dict carries step_reports, whose analyze row carries
+	// summary.not_analyzed), so this is a RENDERER line, not new plumbing,
+	// and it reuses the SAME renderer the HTML rows and the SARIF
+	// notifications use so the three can never disagree. Present-only: a
+	// fully-analyzed scan prints nothing (the #602 contract).
+	if d := notAnalyzedFromEnvelope(data); d != "" {
+		yellow.Printf("  ⚠ %s\n", d)
+	}
 
 	// #323: the reachability advisory, in the Scan Results section (wave r1:
 	// it landed under Output Files before — a coverage number beside the

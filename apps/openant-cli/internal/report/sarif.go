@@ -155,6 +155,16 @@ func BuildSARIF(data ReportData, opts SARIFOptions) map[string]any {
 			execOK = false
 			warn(fmt.Sprintf("step %s skipped: %s", sr.Step, sr.SkippedReason))
 		}
+		// #718: the not-analyzed census — the per-reason counts reach the
+		// SARIF operator surface (a skipped-units scan must never read
+		// identical to a fully-analyzed one). Warning-level: the
+		// error-class counts already gate executionSuccessful through the
+		// status channel (#285/#742); the census line adds the REASONS,
+		// never a second gate (a --limit scan IS successful at its asked
+		// scope).
+		if d := sr.NotAnalyzedDetails(); d != "" {
+			warn(fmt.Sprintf("step %s: %s", sr.Step, d))
+		}
 	}
 	// a step row already carrying the failure keeps the aggregate silent
 	if execOK && (scanRowStatus == "error" || scanRowStatus == "interrupted" || scanRowStatus == "partial") {

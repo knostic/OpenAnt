@@ -78,6 +78,8 @@ SYM_ARROW = "→" if _UNICODE_OK else "->"
 # Add parent directory to path for utilities import
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from utilities.context_enhancer import ContextEnhancer
+from utilities.prune_telemetry import borrowed_guard_record, merge_guard_record, orphan_root_retention
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS
 from utilities.agentic_enhancer import (EntryPointDetector, ReachabilityAnalyzer,
                                           blackout_warning, library_seed_ids,
                                           reachability_filter_record)
@@ -105,6 +107,7 @@ class PipelineTest:
         processing_level: ProcessingLevel = ProcessingLevel.ALL,
         skip_tests: bool = False,
         depth: int = 3,
+        max_enhanced_chars: int = DEFAULT_MAX_ENHANCED_CODE_CHARS,
         name: str = None,
         library_mode: bool = False
     ):
@@ -116,6 +119,7 @@ class PipelineTest:
         self.processing_level = processing_level
         self.skip_tests = skip_tests
         self.depth = depth
+        self.max_enhanced_chars = max_enhanced_chars
         self.dataset_name = name
         self.library_mode = library_mode
 
@@ -479,6 +483,8 @@ class PipelineTest:
         command = ['node', self.unit_generator, self.analyzer_output_file, '--output', self.dataset_file]
         if self.depth != 3:
             command.extend(['--depth', str(self.depth)])
+        if self.max_enhanced_chars != DEFAULT_MAX_ENHANCED_CODE_CHARS:
+            command.extend(['--max-enhanced-chars', str(self.max_enhanced_chars)])
         if self.dataset_name:
             command.extend(['--name', self.dataset_name])
 
@@ -626,6 +632,7 @@ class PipelineTest:
             # Detect entry points
             detector = EntryPointDetector(functions, call_graph)
             self.entry_points = detector.detect_entry_points()
+            _structural_eps = set(self.entry_points)   # #722: before any library union
 
             # Library-mode: seed the exported public API (a library has no
             # main/route/CLI marker). Union-only — never drops a real entry point.
@@ -660,11 +667,48 @@ class PipelineTest:
                       "unfiltered to avoid a silent blackout.", file=sys.stderr)
                 self.reachable_units = {u.get("id", "") for u in units}
 
+            # #722: the orphan-rate guard (the #301 advisory's fire condition
+            # as a decision input) — a mostly-orphan prune set is a call
+            # graph missing its edges, so every orphan root and its forward
+            # closure is retained instead of pruned. Core parity.
+            _run_candidates = {u.get("id", "") for u in units} - set(self.reachable_units)
+            _pre_guard_reachable = set(self.reachable_units)
+            _guard_retain, _orphan_guard = orphan_root_retention(
+                _run_candidates,
+                call_graph, reverse_call_graph, reachable_ids=self.reachable_units)
+            if _orphan_guard is not None:
+                self.reachable_units = set(self.reachable_units) | _guard_retain
+            # #722 / r3-F1: library mode ADDS seeds; the detector-only run's
+            # retention rides along so the union can never shrink the kept set.
+            if getattr(self, "library_mode", False) and _structural_eps and self.entry_points != _structural_eps:
+                _det = ReachabilityAnalyzer(
+                    functions=functions, reverse_call_graph=reverse_call_graph,
+                    entry_points=_structural_eps).get_all_reachable()
+                _lr, _lg = orphan_root_retention(
+                    {u.get("id", "") for u in units} - set(_det), call_graph, reverse_call_graph,
+                    reachable_ids=_det)
+                if _lg is not None:
+                    self.reachable_units = set(self.reachable_units) | _lr
+                    if _orphan_guard is None:
+                        # r5-F1: describe THIS run; the baseline's own numbers under baseline_record
+                        _orphan_guard = borrowed_guard_record(
+                            _run_candidates, _lr, "detector_only", _lg,
+                            pre_guard_reachable=_pre_guard_reachable, call_graph=call_graph)
+                    else:
+                        # r6-F1: the outcome keys describe the RUN (own ∪ baseline retention);
+                        # r7-F1: the own pass's retention is the UN-unioned one
+                        _orphan_guard = merge_guard_record(
+                            _orphan_guard, _run_candidates, _guard_retain, _lr,
+                            {"detector_only": _lg["retained_units"]})
+                    _guard_retain = _guard_retain | _lr   # the marker covers it (r4-F2)
+
             filtered_units = []
             for u in units:
                 unit_id = u.get("id", "")
                 if unit_id in self.reachable_units:
                     u["reachable"] = True
+                    if unit_id in _guard_retain and unit_id not in _pre_guard_reachable:
+                        u["orphan_guard_retained"] = True  # #722 (r5-F3: not a seed)
                     u["is_entry_point"] = unit_id in self.entry_points
                     if unit_id in self.entry_points:
                         u["entry_point_reason"] = detector.get_entry_point_reason(unit_id)
@@ -680,6 +724,8 @@ class PipelineTest:
             dataset["metadata"]["reachability_filter"] = reachability_filter_record(
                 detector, original_count, len(self.entry_points),
                 len(filtered_units), keep_all_why=_keep_all_why)
+            if _orphan_guard is not None:
+                dataset["metadata"]["reachability_filter"]["orphan_guard"] = _orphan_guard  # #722: present-only
 
             _blackout = blackout_warning(detector.entry_point_details, original_count,
                                          len(filtered_units),
@@ -1417,6 +1463,12 @@ Examples:
             help='Max dependency resolution depth (default: 3)'
         )
         parser.add_argument(
+            '--max-enhanced-chars',
+            type=int,
+            default=DEFAULT_MAX_ENHANCED_CODE_CHARS,
+            help='Per-unit code-point budget for assembled enhanced code (#721; 0 disables)'
+        )
+        parser.add_argument(
             '--name', '-n',
             default=None,
             help='Dataset name (default: derived from repo path)'
@@ -1437,6 +1489,7 @@ Examples:
         skip_tests = args.skip_tests
         depth = args.depth
         name = args.name
+        max_enhanced_chars = args.max_enhanced_chars
         library_mode = args.library_mode
 
     if not os.path.exists(repo_path):
@@ -1461,6 +1514,7 @@ Examples:
         processing_level=processing_level,
         skip_tests=skip_tests,
         depth=depth,
+        max_enhanced_chars=max_enhanced_chars,
         name=name,
         library_mode=library_mode
     )

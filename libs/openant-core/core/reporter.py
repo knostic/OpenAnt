@@ -19,6 +19,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from core.scan_census import census_from_step_summary
 from core.schemas import ReportResult
 from core.language_registry import fence_for_path
 from core.verdict_taxonomy import (DISCLOSURE_ELIGIBLE, coerce_cwe_id,
@@ -43,7 +44,20 @@ def _load_diff_metadata(scan_dir: str) -> dict | None:
         return None
     try:
         manifest = read_json(manifest_path)
-    except (json.JSONDecodeError, OSError):
+    except Exception as e:
+        # #714 (#257's pattern): read_json opens strict UTF-8 — a
+        # bad-encoding manifest raises UnicodeDecodeError (a ValueError),
+        # outside the old (json.JSONDecodeError, OSError) clause, so the
+        # degrade path ABORTED instead of degrading. The degrade contract:
+        # an unreadable optional sidecar means "no diff" — the report
+        # builds without the diff block, never crashes on it.
+        print(f"WARNING: could not read {manifest_path}: {e}", file=sys.stderr)
+        return None
+    # the shape guard (the _load_reachability_metadata site's own
+    # precedent): a valid-JSON but non-dict manifest degrades to "no
+    # diff" too — the manifest is pipeline-produced, so a wrong top-level
+    # type is corruption, and corruption must not abort report building
+    if not isinstance(manifest, dict):
         return None
     out = {
         "mode": "incremental",
@@ -58,12 +72,25 @@ def _load_diff_metadata(scan_dir: str) -> dict | None:
     if os.path.exists(filter_report):
         try:
             stats = read_json(filter_report)
-            out["units_in_diff"] = stats.get("selected")
-            out["units_total_parsed"] = stats.get("total")
-            out["callers_added"] = stats.get("callers_added") or 0
-            out["fallback_file_match"] = stats.get("fallback_file_match") or 0
-        except (json.JSONDecodeError, OSError):
-            pass
+        except Exception as e:
+            # #714 (#257's pattern): same strict-UTF-8 abort class — the
+            # diff block degrades to "no filter stats", never crashes.
+            # The try wraps ONLY the read (D1, the r1 review): a valid-JSON
+            # but non-dict filter report is a shape error, not a read
+            # error — it degrades below via the .get() guards, not through
+            # a "could not read" message that would be false.
+            print(f"WARNING: could not read {filter_report}: {e}",
+                  file=sys.stderr)
+        else:
+            # the shape guard: a valid-JSON but non-dict filter report
+            # degrades to "no filter stats" silently — a read failure
+            # warns, a shape failure just lacks the keys (the warning
+            # text says "could not read", which would be false here)
+            if isinstance(stats, dict):
+                out["units_in_diff"] = stats.get("selected")
+                out["units_total_parsed"] = stats.get("total")
+                out["callers_added"] = stats.get("callers_added") or 0
+                out["fallback_file_match"] = stats.get("fallback_file_match") or 0
     return out
 
 
@@ -158,7 +185,16 @@ def _dedup_caller_callee(
 
     try:
         cg_data = read_json(call_graph_path)
-    except (json.JSONDecodeError, OSError):
+    except Exception as e:
+        # #714 (#257's pattern): a bad-encoding call_graph.json aborted
+        # the confirmation path instead of degrading to the input set
+        print(f"WARNING: could not read {call_graph_path}: {e}",
+              file=sys.stderr)
+        return confirmed
+
+    # the shape guard (B1, the r1 review): same precedent — a valid-JSON
+    # but non-dict call graph degrades to the input confirmed set
+    if not isinstance(cg_data, dict):
         return confirmed
 
     reverse_cg = cg_data.get("reverse_call_graph", {})
@@ -179,6 +215,10 @@ def _dedup_caller_callee(
 
     # Identify callees to remove.
     remove_keys: set[str] = set()
+    # #725: every collapse edge (callee -> the sole caller it collapses into),
+    # kept so the groups of findings the edges join can be checked for a
+    # surviving representative.
+    collapse_into: dict[str, str] = {}
     for callee_key, callers in reverse_cg.items():
         if len(callers) != 1:
             continue  # multiple callers — not safe to collapse
@@ -189,6 +229,56 @@ def _dedup_caller_callee(
         callee_cwe = cwe_by_key[callee_key]
         if caller_cwe and caller_cwe != 0 and caller_cwe == callee_cwe:
             remove_keys.add(callee_key)
+            collapse_into[callee_key] = caller_key
+
+    # #725: no group may lose every finding. Findings joined by collapse
+    # edges form a group; a chain's head is never a removal target, so a
+    # chain keeps it. In a call cycle (mutual recursion) every member is
+    # another member's sole callee — and a self-call is its own — so every
+    # member would be removed and the cycle's findings would vanish
+    # entirely. When a group's every member is slated for removal, the
+    # lexicographically first key of the group's CYCLE survives as its
+    # representative.
+    if remove_keys:
+        _parent: dict[str, str] = {}
+
+        def _find(x: str) -> str:
+            _parent.setdefault(x, x)
+            while _parent[x] != x:
+                _parent[x] = _parent[_parent[x]]
+                x = _parent[x]
+            return x
+
+        for callee_key, caller_key in collapse_into.items():
+            _rc, _rp = _find(callee_key), _find(caller_key)
+            if _rc != _rp:
+                _parent[_rc] = _rp
+        _groups: dict[str, list[str]] = {}
+        for key in _parent:
+            _groups.setdefault(_find(key), []).append(key)
+        for _members in _groups.values():
+            if all(k in remove_keys for k in _members):
+                # r1-F1: the representative comes from the CYCLE, never from
+                # a chain hanging below it (a leaf that merely sorts first
+                # would survive while both cycle members collapse — the
+                # callee-into-caller policy inverted). Every member of an
+                # all-removed group has an out-edge, so walking from any
+                # member reaches the cycle; the survivor is the first key
+                # of the cycle itself.
+                _seen: list[str] = []
+                _seen_set: set[str] = set()
+                _cur = min(_members)
+                while _cur not in _seen_set:
+                    _seen.append(_cur)
+                    _seen_set.add(_cur)
+                    _cur = collapse_into[_cur]
+                _representative = min(_seen[_seen.index(_cur):])
+                remove_keys.discard(_representative)
+                # r1-F3: a lone self-call is a group of one that was never
+                # really deduplicated — nothing to announce
+                if len(_members) > 1:
+                    print(f"[Report] Kept {_representative} as the surviving representative "
+                          "of a caller/callee cycle", file=sys.stderr)
 
     if not remove_keys:
         return confirmed
@@ -362,7 +452,11 @@ def _load_reachability_metadata(scan_dir: str) -> dict | None:
         return None
     try:
         dataset = read_json(dataset_path)
-    except (json.JSONDecodeError, OSError):
+    except Exception as e:
+        # #714 (#257's pattern): the issue's own executed repro — a
+        # bad-encoding dataset.json raised UnicodeDecodeError out of this
+        # helper and aborted report building entirely
+        print(f"WARNING: could not read {dataset_path}: {e}", file=sys.stderr)
         return None
     if not isinstance(dataset, dict):
         return None
@@ -460,7 +554,16 @@ def _load_reachability_metadata(scan_dir: str) -> dict | None:
     numeric_present: set[str] = set()
     pruned_by_file: dict = {}
     strings: dict[str, str] = {}
+    guard_sum: dict = {}   # #722: the orphan guard's counters, summed (scanner parity)
     for lang, rec in records.items():
+        og = rec.get("orphan_guard")
+        if isinstance(og, dict):
+            for gk in ("would_prune_units", "orphan_roots", "retained_units",
+                       "pruned_after_guard"):
+                gv = og.get(gk)
+                if isinstance(gv, int) and not isinstance(gv, bool):
+                    guard_sum[gk] = guard_sum.get(gk, 0) + gv
+            guard_sum["languages"] = guard_sum.get("languages", 0) + 1
         kept = rec.get("reachable_units")
         if isinstance(kept, int) and not isinstance(kept, bool):
             reachable_total += kept
@@ -533,6 +636,8 @@ def _load_reachability_metadata(scan_dir: str) -> dict | None:
     for k in numeric_keys:
         if k in numeric_present:
             agg[k] = numeric_sums[k]
+    if guard_sum:
+        agg["orphan_guard"] = guard_sum   # present-only (the scanner's aggregate shape)
     if pruned_by_file:
         # N4 (the fable-r2 catch): the scanner's own aggregate caps this at
         # the top 20 files (scanner.py:205) — match it so the merge path
@@ -1052,6 +1157,14 @@ def build_pipeline_output(
                 _err = _v.get("errors") if isinstance(_v, dict) else None
             if isinstance(_err, int) and not isinstance(_err, bool):
                 _stage1_stats["stage1_errors"] = _err
+            # #718: the not-analyzed census (the incomplete-scan contract)
+            # — the step report's own shape (present-only; validated by the
+            # reader, never trusted raw), threaded so the envelope's
+            # pipeline_stats carries the per-reason counts every downstream
+            # surface (the Go HTML/SARIF, the CSV, the human summary) reads
+            _census = census_from_step_summary(_ss)
+            if _census:
+                _stage1_stats["not_analyzed"] = _census
 
     if step_reports:
         for sr in step_reports:
@@ -1163,6 +1276,12 @@ def build_pipeline_output(
         _oa = _reach.get("orphan_advisory")
         if isinstance(_oa, str) and _oa:
             _reach_telemetry["orphan_advisory"] = _oa
+        # #722: the orphan guard's decision (its counters) rides the
+        # telemetry present-only, so the deliverable explains a kept set
+        # the seeds alone do not reach.
+        _og = _reach.get("orphan_guard")
+        if isinstance(_og, dict):
+            _reach_telemetry["orphan_guard"] = _og
     elif total_units > 0 and (processing_level or "").lower() not in ("", "all", "none"):
         reachability_warnings.append(
             f"Reachability filtering was requested (level={processing_level!r}) "
