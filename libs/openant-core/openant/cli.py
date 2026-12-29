@@ -235,6 +235,14 @@ def _step_report_rows(step_reports: list[dict],
             "errors": errors,
             "skipped_reason": str(skip_reasons.get(step, "")),
         }
+        # #718: the not-analyzed census, present-only — the per-reason
+        # counts the Go HTML row renders (a skipped-units scan must never
+        # read identical to a fully-analyzed one on ANY surface); the
+        # reader validates the shape, a hostile summary never fabricates
+        from core.scan_census import census_from_step_summary
+        _census = census_from_step_summary(summary)
+        if _census:
+            row["not_analyzed"] = _census
         # #700: the diagnostic channel, present-only
         tu = sr.get("token_usage")
         if isinstance(tu, dict):
@@ -283,6 +291,75 @@ def _step_report_rows(step_reports: list[dict],
                 # joins in order, sorts nothing, imports nothing.
                 row["excluded_directories"] = sorted(_excluded)
         rows.append(row)
+    return rows
+
+
+def _mark_dt_bridge_failure(rows: list[dict], reasons: list[str]) -> list[dict]:
+    """#888 F1: the dynamic-test BRIDGE drop gets an artifact marker.
+
+    #714 wrapped `cmd_report_data`'s two dt-bridge reads
+    (dynamic_test_results.json + pipeline_output.json) — which were BARE —
+    in `except Exception`, so an OPTIONAL bridge can no longer kill the
+    HTML deliverable. Right call, but on these two sites the widening
+    newly swallows `JSONDecodeError`/`OSError` too, and TRUNCATION is the
+    reachable class for dynamic_test_results.json: utilities/dynamic_tester
+    writes it NON-atomically (open_utf8 + json.dump, not write_json), so a
+    SIGKILL/OOM/disk-full mid-write leaves a truncated file (its
+    ensure_ascii=False makes a bad byte the unreachable class instead).
+    Base failed loudly (rc=2); the degrade alone returned rc=0 with
+    `dynamic_test_status: ""` on every finding — indistinguishable from
+    "dynamic tests never ran" — beside a `dynamic-test / $0.50 / success`
+    step row, with no key anywhere in report_data recording the drop. That
+    is the artifact contradiction the #216/#605 marker doctrine forbids:
+    an incomplete step never renders as a plain "$0.50 / success".
+
+    So the degrade STAYS and stops being silent. The `dynamic-test` row
+    degrades to `partial` and names the unreadable file in `errors` — the
+    #305 degradation channel the HTML status cell (StatusColor's orange
+    `partial` arm) and sarif.go already read, so `executionSuccessful`
+    goes false and the reason rides a notification: no new Go field, no
+    new template, no new schema key. `error_count` is deliberately NOT
+    touched — it counts UNIT errors, and a sidecar read failure is not
+    one; inflating it would fabricate a count.
+
+    PRESENT-ONLY, the #700 convention: with no reasons the rows are
+    returned untouched, so a clean run's payload stays byte-identical, and
+    a GENUINELY ABSENT sidecar (the bridge simply never applied) records
+    nothing. When the dt step's own report never landed — the SIGKILL
+    shape proper, where the non-atomic write dies inside `step_context`
+    before it is written — the row is synthesised as `partial` with no
+    fabricated cost or duration, rather than letting the drop go
+    unrecorded for want of a row to mark.
+    """
+    if not reasons:
+        return rows
+    already_degraded = ("error", "partial", "interrupted")
+    marked = False
+    for row in rows:
+        if row.get("step") != "dynamic-test":
+            continue
+        marked = True
+        if row.get("status") not in already_degraded:
+            row["status"] = "partial"
+        # FIRST, then the step's own errors, under the same 5-entry cap the
+        # projection applies (a pathological step must not balloon the
+        # report payload): a step already carrying five unit errors must
+        # not push the bridge reason out of the artifact.
+        row["errors"] = (
+            list(reasons) + [str(e) for e in (row.get("errors") or [])])[:5]
+    if not marked:
+        rows.append({
+            "step": "dynamic-test",
+            # no cost or duration is attributed to a step whose own report
+            # never landed — "-" is the projection's own unknown marker
+            "duration": "-",
+            "cost": "-",
+            "status": "partial",
+            "timestamp": "",
+            "error_count": 0,
+            "errors": list(reasons)[:5],
+            "skipped_reason": "",
+        })
     return rows
 
 
@@ -350,9 +427,22 @@ def _load_step_reports(directory: str) -> list[dict]:
     reports = []
     for path in glob.glob(os.path.join(directory, "*.report.json")):
         try:
-            reports.append(read_json(path))
-        except (json.JSONDecodeError, OSError):
+            data = read_json(path)
+        except Exception as e:
+            # #714 (#257's pattern, the report-data loader): the glob
+            # catches diff_filter.report.json — the very file the scanner,
+            # the parse CLI and the reporter degrade elsewhere — and a
+            # bad-encoding step report raised UnicodeDecodeError (a
+            # ValueError, outside the old narrow clause) out of
+            # build-output / report / report-data, killing the deliverable
+            # on an optional cost/duration sidecar. Skip the one file.
+            print(f"WARNING: could not read {path}: {e}", file=sys.stderr)
             continue
+        # the shape filter (single home): every consumer calls .get() on
+        # each element — a non-dict report (B1's class) degrades to
+        # skipped here rather than AttributeError at four call sites
+        if isinstance(data, dict):
+            reports.append(data)
     return reports
 
 
@@ -591,8 +681,18 @@ def cmd_parse(args):
             if os.path.exists(diff_report):
                 try:
                     ctx.summary["diff_stats"] = read_json(diff_report)
-                except (json.JSONDecodeError, OSError):
-                    pass
+                except Exception as e:
+                    # #714 (#257's pattern, the `openant parse` twin of the
+                    # scanner's F3 site): read_json opens strict UTF-8 — a
+                    # bad-encoding diff_filter.report.json raised
+                    # UnicodeDecodeError (a ValueError, outside the old
+                    # narrow clause) out of the parse step_context, which
+                    # re-raises — a SUCCESSFUL parse was reported to the
+                    # operator and the Go CLI as rc=2 (status error) after
+                    # every artifact was already written. The summary
+                    # degrades to no diff_stats, the parse reports success.
+                    print(f"WARNING: could not read {diff_report}: {e}",
+                          file=sys.stderr)
             ctx.outputs = {
                 "dataset_path": result.dataset_path,
                 "analyzer_output_path": result.analyzer_output_path,
@@ -797,7 +897,13 @@ def cmd_analyze(args):
                 backoff_seconds=args.backoff,
             )
 
-            ctx.summary = {
+            # #718 (the r1-F3 catch): the standalone analyze step report
+            # carries the census too — this is the ONLY path where
+            # --exploitable fires, so without it the classification-drop
+            # class reached no step report, no HTML row, no SARIF
+            _na = getattr(result, "not_analyzed", None)
+            ctx.summary = {"not_analyzed": _na} if _na else {}
+            ctx.summary.update({
                 "total_units": result.metrics.total,
                 "analyzed": result.metrics.total - result.metrics.errors,
                 "verdicts": {
@@ -808,7 +914,7 @@ def cmd_analyze(args):
                     "safe": result.metrics.safe,
                     "errors": result.metrics.errors,
                 },
-            }
+            })
             ctx.outputs = {
                 "results_path": result.results_path,
             }
@@ -1348,41 +1454,78 @@ def cmd_report_data(args):
             # Bridge by reconstructing route_key = location.file + ":" + location.function
             # (location.function is the bare name; file+":"+function == route_key, D3b).
             dt_by_route_key = {}
+            # #888 F1: the bridge's read/shape failures, collected so the
+            # drop reaches the ARTIFACT and not only stderr (the WARNING is
+            # streamed by the Go wrapper but does not survive into the
+            # report a CI consumer keeps). Empty on every clean run.
+            dt_bridge_errors: list[str] = []
             dt_path = os.path.join(results_dir, "dynamic_test_results.json")
             po_path = os.path.join(results_dir, "pipeline_output.json")
             if os.path.exists(dt_path) and os.path.exists(po_path):
-                dt_data = read_json(dt_path)
-                # fa17 TRUST BOUNDARY: dynamic_test_results.json is a separate
-                # model-supplied schema; normalize its `results` to dicts-only so
-                # the `for dr in dt_data.get("results", [])` loop below is safe.
-                normalize_results(dt_data)
-                po_data = read_json(po_path)
-                # fa18 TRUST BOUNDARY: normalize model `findings` from
-                # pipeline_output.json to dicts-only at load (presence-guarded)
-                # so the `finding.get("id")` mapping loop below is safe.
-                if "findings" in po_data:
-                    normalize_results(po_data, "findings")
+                # #714 (#257's pattern): BOTH reads of this optional pair
+                # were bare — a bad-encoding or non-dict file raised past
+                # the outer try and killed report-data (rc=2) on an
+                # OPTIONAL dynamic-test bridge (the HTML deliverable's
+                # live data source). Degrade to no bridge, never die; the
+                # dt enrichment block below simply does not fire.
+                try:
+                    dt_data = read_json(dt_path)
+                    if not isinstance(dt_data, dict):
+                        dt_data = None
+                        dt_bridge_errors.append(
+                            "dynamic_test_results.json is not a JSON object: "
+                            "the dynamic-test bridge was dropped")
+                    else:
+                        # fa17 TRUST BOUNDARY: dynamic_test_results.json is a
+                        # separate model-supplied schema; normalize its
+                        # `results` to dicts-only so the loop below is safe.
+                        normalize_results(dt_data)
+                except Exception as e:
+                    print(f"WARNING: could not read {dt_path}: {e}",
+                          file=sys.stderr)
+                    dt_data = None
+                    dt_bridge_errors.append(
+                        f"dynamic_test_results.json unreadable: {e}"[:300])
+                try:
+                    po_data = read_json(po_path)
+                    if not isinstance(po_data, dict):
+                        po_data = None
+                        dt_bridge_errors.append(
+                            "pipeline_output.json is not a JSON object: "
+                            "the dynamic-test bridge was dropped")
+                    elif "findings" in po_data:
+                        # fa18 TRUST BOUNDARY: normalize model `findings`
+                        # from pipeline_output.json to dicts-only at load
+                        # (presence-guarded) so the `finding.get("id")`
+                        # mapping loop below is safe.
+                        normalize_results(po_data, "findings")
+                except Exception as e:
+                    print(f"WARNING: could not read {po_path}: {e}",
+                          file=sys.stderr)
+                    po_data = None
+                    dt_bridge_errors.append(
+                        f"pipeline_output.json unreadable: {e}"[:300])
+                if dt_data and po_data:
+                    # Map VULN-ID → route_key from pipeline_output
+                    vuln_id_to_route = {}
+                    for finding in po_data.get("findings", []):
+                        fid = finding.get("id")
+                        loc = finding.get("location", {})
+                        route = (
+                            f"{loc.get('file', '')}:{loc.get('function', '')}"
+                            if loc.get("file") else loc.get("function", "")
+                        )
+                        if fid and route:
+                            vuln_id_to_route[fid] = route
 
-                # Map VULN-ID → route_key from pipeline_output
-                vuln_id_to_route = {}
-                for finding in po_data.get("findings", []):
-                    fid = finding.get("id")
-                    loc = finding.get("location", {})
-                    route = (
-                        f"{loc.get('file', '')}:{loc.get('function', '')}"
-                        if loc.get("file") else loc.get("function", "")
-                    )
-                    if fid and route:
-                        vuln_id_to_route[fid] = route
+                    # Map route_key → dynamic test result
+                    for dr in dt_data.get("results", []):
+                        fid = dr.get("finding_id")
+                        route = vuln_id_to_route.get(fid)
+                        if route:
+                            dt_by_route_key[route] = dr
 
-                # Map route_key → dynamic test result
-                for dr in dt_data.get("results", []):
-                    fid = dr.get("finding_id")
-                    route = vuln_id_to_route.get(fid)
-                    if route:
-                        dt_by_route_key[route] = dr
-
-                print(f"[Report] Loaded {len(dt_by_route_key)} dynamic test results", file=sys.stderr)
+                    print(f"[Report] Loaded {len(dt_by_route_key)} dynamic test results", file=sys.stderr)
 
             # --- Prepare findings ---
             units_by_id = {u["id"]: u for u in dataset.get("units", [])}
@@ -1686,6 +1829,11 @@ Format your response as HTML (use <h3>, <p>, <ul>, <li>, <strong> tags). Do not 
             # Sort by timestamp
             step_reports_data.sort(key=lambda s: s.get("timestamp", ""))
 
+            # #888 F1: a dt-bridge read/shape failure marks the dynamic-test
+            # row (present-only; applied AFTER the sort so a synthesised row
+            # lands last instead of sorting first on its empty timestamp).
+            _mark_dt_bridge_failure(step_reports_data, dt_bridge_errors)
+
             # --- Category descriptions (static) ---
             categories = [
                 {"verdict": "vulnerable", "color": "#dc3545", "description": "Code contains an exploitable security vulnerability with no effective protection. Immediate remediation required."},
@@ -1706,6 +1854,17 @@ Format your response as HTML (use <h3>, <p>, <ul>, <li>, <strong> tags). Do not 
             if os.path.exists(po_path):
                 try:
                     po = read_json(po_path)
+                except Exception as e:
+                    # #714 (#257's pattern): a bad-encoding
+                    # pipeline_output.json killed report-data (the HTML
+                    # deliverable's live data source) on an optional
+                    # repo-info block — degrade to the empty defaults
+                    print(f"WARNING: could not read {po_path}: {e}",
+                          file=sys.stderr)
+                    po = None
+                # the shape guard (B1's class): a non-dict po degrades to
+                # the empty defaults too, never an AttributeError
+                if isinstance(po, dict):
                     repo_info = po.get("repository", {})
                     repo_name = repo_info.get("name", "")
                     commit_sha = repo_info.get("commit_sha", "")
@@ -1726,8 +1885,6 @@ Format your response as HTML (use <h3>, <p>, <ul>, <li>, <strong> tags). Do not 
                             "changed_files": raw_diff.get("changed_files", 0) or 0,
                             "pr_number": raw_diff.get("pr_number") or 0,
                         }
-                except (json.JSONDecodeError, OSError):
-                    pass
 
             # --- Totals from step reports ---
             total_duration_seconds = 0.0

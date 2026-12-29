@@ -24,6 +24,7 @@ class UnitGenerator:
         call_graph_output: Dict[str, Any],
         repo_path: str,
         dependency_depth: int = 3,
+        max_enhanced_chars: int | None = None,
     ):
         self.functions = call_graph_output.get("functions", {})
         self.classes = call_graph_output.get("classes", {})
@@ -31,6 +32,15 @@ class UnitGenerator:
         self.reverse_call_graph = call_graph_output.get("reverse_call_graph", {})
         self.repository = repo_path
         self.dependency_depth = dependency_depth
+        # #721: the per-unit budget for the assembled enhanced code (0 or a
+        # negative value disables it). The default is imported in-function (the
+        # repository's deferred-import convention), so the assembler's budget
+        # wiring is one hunk.
+        from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS  # noqa: PLC0415
+
+        self.max_enhanced_chars = (
+            DEFAULT_MAX_ENHANCED_CODE_CHARS if max_enhanced_chars is None else max_enhanced_chars
+        )
 
     def generate(self, name: Optional[str] = None) -> tuple[Dict[str, Any], Dict[str, Any]]:
         """Generate (dataset.json, analyzer_output.json)."""
@@ -107,7 +117,7 @@ class UnitGenerator:
         direct_calls = self.call_graph.get(func_id, [])
         direct_callers = self.reverse_call_graph.get(func_id, [])
 
-        primary_code, files_included = self._build_enhanced_code(func_id, func_info, upstream)
+        primary_code, files_included, deps_inlined = self._build_enhanced_code(func_id, func_info, upstream)
         original_length = len(func_info.get("code", ""))
         enhanced_length = len(primary_code)
 
@@ -122,7 +132,7 @@ class UnitGenerator:
                     "end_line": func_info["end_line"],
                     "function_name": func_info["name"],
                     "class_name": func_info.get("class_name"),
-                    "deps_inlined": len(upstream) > 0,
+                    "deps_inlined": deps_inlined,
                     "files_included": files_included,
                     "original_length": original_length,
                     "enhanced_length": enhanced_length,
@@ -178,13 +188,11 @@ class UnitGenerator:
         primary_code = func_info.get("code", "")
         files_included = [func_info["file_path"]]
         if not upstream:
-            # #723: every part joined below is scanned-repo source; a
-            # boundary-shaped line in it is indistinguishable from a real
-            # separator once joined, and the consumer's split truncates the
-            # target at it. The producer defangs (the C/php/python/ruby/zig
-            # generators' pattern; swift was the only join-capable generator
-            # with zero neutralization).
-            return neutralize_boundaries(primary_code), files_included
+            # #721: an oversized primary with no dependencies still meets the
+            # budget below (the early return used to skip it); with nothing to
+            # inline the loop adds no chunks and the selection sees the primary
+            # alone (the neutralization of the primary happens in the chunk).
+            pass
 
         # Sort the dependency set before assembling — `upstream` is a set, and its
         # iteration order would otherwise vary with PYTHONHASHSEED, making the
@@ -195,7 +203,10 @@ class UnitGenerator:
             if dep_info:
                 deps_by_file.setdefault(dep_info["file_path"], []).append(dep_id)
 
-        code_parts = [neutralize_boundaries(primary_code)]
+        # #721: the parts are collected as (text, file_path) chunks so the
+        # shared budget can select them and the file list can name only the
+        # dependencies whose code is actually present.
+        chunks: List[tuple[str, str]] = [(neutralize_boundaries(primary_code), func_info["file_path"])]
         for file_path, dep_ids in sorted(deps_by_file.items()):
             if file_path == func_info["file_path"]:
                 # Same-file deps STILL need a boundary so the consumer's
@@ -211,19 +222,30 @@ class UnitGenerator:
                 joined = "\n".join(
                     neutralize_boundaries(c) for c in same_file_code)
                 if joined.strip():
-                    if file_path not in files_included:
-                        files_included.append(file_path)
-                    code_parts.append(self.FILE_BOUNDARY + joined)
+                    chunks.append(("\n\n" + self.FILE_BOUNDARY + joined, file_path))
             else:
                 file_code = [self.functions[d].get("code", "") for d in dep_ids if d in self.functions]
                 joined = "\n".join(
                     neutralize_boundaries(c) for c in file_code)
                 if joined.strip():
-                    if file_path not in files_included:
-                        files_included.append(file_path)
-                    code_parts.append(self.FILE_BOUNDARY + joined)
+                    chunks.append(("\n\n" + self.FILE_BOUNDARY + joined, file_path))
 
-        return "\n\n".join(code_parts), files_included
+        # the in-function import keeps the assembler's hunk self-contained (the
+        # repository's deferred-import convention; the module-level constant is
+        # imported above)
+        from parsers.enhanced_code_budget import budget_chunks  # noqa: PLC0415
+
+        result = budget_chunks(chunks, self.max_enhanced_chars, self.FILE_BOUNDARY)
+        for _, file_path in result.included:
+            if file_path not in files_included:
+                files_included.append(file_path)
+        # every non-primary chunk carries its own blank-line joiner, so the
+        # join here is plain concatenation (byte-identical to the unbudgeted
+        # render when everything fits)
+        text = "".join(t for t, _ in result.included)
+        if result.marker:
+            text += "\n\n" + result.marker
+        return text, files_included, len(result.included) > 1
 
     def _is_exported(self, func_info: Dict[str, Any]) -> bool:
         """Read the extractor's structured `is_exported` (public/open, honouring
