@@ -11,6 +11,7 @@ import (
 
 	"github.com/knostic/open-ant-cli/internal/config"
 	"github.com/knostic/open-ant-cli/internal/git"
+	"github.com/knostic/open-ant-cli/internal/output"
 	isatty "github.com/mattn/go-isatty"
 )
 
@@ -37,6 +38,12 @@ type modeDecision struct {
 	Scope  string
 	Staged bool
 	PR     int // #668: stamp-only (the resolved PR; does not trigger a fetch)
+	// #665 cycle 2: the ISOLATED worktree holding the PR head, and the
+	// unique ref it was fetched into. Set only on the --pr arm (the run
+	// that fetched); the caller reads the scanned tree from PRWorktree
+	// and hands both to git.CleanupPRWorktree at its exit arms.
+	PRWorktree string
+	PRRef      string
 }
 
 // errBaselineNonInteractive is returned when init/scan is invoked without
@@ -52,7 +59,8 @@ var errBaselineNonInteractive = errors.New(
 // Decision precedence:
 //  1. Validate flag combinations.
 //  2. --full → full
-//  3. --pr → diff against PR base (mutates working tree)
+//  3. --pr → diff against PR base (the PR head materializes in an
+//     isolated worktree; the user's checkout is never touched)
 //  4. --diff-base → diff against ref
 //  5. --incremental → diff against last successful scan (errors if none)
 //  6. No flag, no baseline → full (silent)
@@ -77,11 +85,12 @@ func selectMode(o modeOpts) (modeDecision, error) {
 	}
 
 	if o.pr > 0 {
-		baseRef, err := git.FetchPR(o.repoPath, o.pr, nil)
+		baseRef, wt, ref, err := git.FetchPR(o.repoPath, o.pr, nil)
 		if err != nil {
 			return modeDecision{}, err
 		}
-		return modeDecision{Kind: config.ScanKindDiff, Base: baseRef, Scope: scope, PR: o.pr}, nil
+		return modeDecision{Kind: config.ScanKindDiff, Base: baseRef, Scope: scope,
+			PR: o.pr, PRWorktree: wt, PRRef: ref}, nil
 	}
 
 	if o.diffBase != "" {
@@ -214,7 +223,81 @@ func resolveStepDiffOpts(ctx *projectContext, flagBase string, flagPR int, flagS
 	if meta.Kind != config.ScanKindDiff {
 		return diffOpts{}, nil
 	}
+	// #665 cycle 3 (the r3 F1 catch, the parse verb's twin of the scan
+	// adoption fix): a pending --pr decision must carry its PR so
+	// prepareDiffManifest re-fetches into this run's isolated worktree —
+	// the pre-isolation era left the head checked out, so a bare
+	// {base, scope} adoption parsed the right tree by that mechanism;
+	// with the checkout gone a flagless `parse` after `init --pr` would
+	// build the manifest on the USER's tree (zero changed files) while
+	// the dataset is stamped with the PR head's SHA (the executed
+	// differential: pr_file_present=false, changed=[]).
+	if meta.PR > 0 {
+		return diffOpts{pr: meta.PR, scope: meta.Scope}, nil
+	}
 	return diffOpts{base: meta.Base, scope: meta.Scope}, nil
+}
+
+// resolveStepRepoPath resolves the SOURCE TREE that a step verb reading
+// the repository (enhance, verify, dynamic-test) must hand the engine.
+//
+// #665 Finding 1 — the twin of the resolveStepDiffOpts catch above, one
+// verb further down the documented pipeline. The pre-isolation era left
+// the PR head CHECKED OUT in the user's clone, so these verbs read the PR
+// head by that mechanism while naming ctx.RepoPath. With the checkout
+// gone they read the user's BASE tree while the dataset, project.json and
+// meta.json all name the PR head — silently, exit 0. --repo-path is the
+// root the agentic enhancer and the Stage-2 verifier resolve
+// dataset-relative paths against (repository_index.py builds
+// repo_path / file_path and returns None for a miss), so a PR-ADDED file
+// yields NO context at all and a PR-MODIFIED file yields BASE content at
+// the PR's line numbers. The executed differential against the
+// pre-isolation binary: OLD handed the engine a tree with the PR's files,
+// NEW hands it the base.
+//
+// So a project whose scan record names a PR re-fetches that PR head into
+// THIS run's own isolated worktree, exactly as `parse` does — the user's
+// checkout is still never touched and the residue is still pid-keyed and
+// self-healing. Returns the path to hand the engine ("" means "keep
+// whatever the caller already resolved") and the per-run workspace the
+// caller MUST pass to git.CleanupPRWorktree at EVERY exit arm below the
+// call (the zero value when nothing was fetched, which CleanupPRWorktree
+// treats as a no-op).
+//
+// explicitRepoPath (the user passed --repo-path) always wins: an explicit
+// path is the user naming a tree, never a project default to override.
+func resolveStepRepoPath(ctx *projectContext, explicitRepoPath bool) (string, prWorkspace, error) {
+	if explicitRepoPath || ctx == nil || ctx.Project == nil || ctx.RepoPath == "" {
+		return "", prWorkspace{}, nil
+	}
+	meta, err := config.LoadScanMeta(ctx.Project.Name, ctx.Project.CommitSHAShort, ctx.Project.Language)
+	// No record (legacy / not yet inited under the #664 scheme), not a diff
+	// run, or a diff run that is not a PR: the user's checkout IS the
+	// scanned tree. The isolated worktree is a --pr-only behaviour, never a
+	// default.
+	if err != nil || meta.Kind != config.ScanKindDiff || meta.PR <= 0 {
+		return "", prWorkspace{}, nil
+	}
+
+	_, wt, ref, err := git.FetchPR(ctx.RepoPath, meta.PR, nil)
+	if err != nil {
+		return "", prWorkspace{}, fmt.Errorf(
+			"this project's scan is PR #%d: materialize its head in an isolated worktree: %w", meta.PR, err)
+	}
+
+	// The one hole the re-fetch itself opens: the dataset was stamped at
+	// the head init/scan saw, so a PR that gained commits since makes this
+	// head a DIFFERENT tree and the dataset's line numbers no longer index
+	// it. Loud, not fatal — the current head is still strictly closer than
+	// the base, and the exact alternative (detaching the scratch at the
+	// stamped SHA) cannot work once a force-push drops that object.
+	if head := git.HeadSHA(wt); head != "" && ctx.Project.CommitSHA != "" && head != ctx.Project.CommitSHA {
+		output.PrintWarning(fmt.Sprintf(
+			"PR #%d has moved since this project was initialized (dataset is stamped at %s, the PR head is now %s) — the dataset's line numbers may not index the tree being read; re-run `openant init --pr %d` and `openant parse` for an exact match",
+			meta.PR, shortSHA(ctx.Project.CommitSHA), shortSHA(head), meta.PR))
+	}
+
+	return wt, prWorkspace{Worktree: wt, Ref: ref}, nil
 }
 
 // humanizeTimestamp formats a stored RFC3339 timestamp into something

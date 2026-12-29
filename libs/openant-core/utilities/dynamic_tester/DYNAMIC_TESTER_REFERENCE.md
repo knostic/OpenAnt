@@ -117,8 +117,10 @@ dropped); every declared network is forced `internal: true`; the attacker image 
 local-built. Fails **closed** (a refusing comment-only compose) on unparseable YAML or a
 build context that escapes the work dir.
 
-Build-time `RUN` egress remains an accepted, documented residual (an egress-allowlisting
-build proxy is deferred).
+Build-time `RUN` egress is the RECORDED RULING of #710: accepted by design, with the
+executed evidence that ruled out an egress-allowlisting build proxy named at the
+single-container build site, and drift pins holding the accepted state (the ruling
+can no longer drift silently).
 
 ## Retry Mechanism
 
