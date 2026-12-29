@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/knostic/open-ant-cli/internal/checkpoint"
+	"github.com/knostic/open-ant-cli/internal/git"
 	"github.com/knostic/open-ant-cli/internal/output"
 	"github.com/knostic/open-ant-cli/internal/python"
 	"github.com/spf13/cobra"
@@ -92,6 +93,29 @@ func runVerify(cmd *cobra.Command, args []string) {
 		}
 	}
 
+	// #665 cycle 3's F2 lesson: the API key is resolved BEFORE the PR
+	// fetch below (requireAPIKey() os.Exit(2)s; as a python.Invoke
+	// ARGUMENT it ran after the fetch and would strand the workspace).
+	apiKey := requireAPIKey()
+
+	// #665 Finding 1: on a PR-stamped project the Stage-2 verifier reads
+	// the PR head in an ISOLATED worktree, never the user's BASE checkout
+	// — it resolves the analyzer index's dataset-relative paths against
+	// this root. Cleanup is EXPLICIT at every exit arm from here down.
+	prTree, prwt, err := resolveStepRepoPath(ctx, cmd != nil && cmd.Flags().Changed("repo-path"))
+	if err != nil {
+		output.PrintError(err.Error())
+		os.Exit(2)
+	}
+	cleanupPR := func() {
+		if prwt.Worktree != "" {
+			git.CleanupPRWorktree(ctx.RepoPath, prwt.Worktree, prwt.Ref)
+		}
+	}
+	if prTree != "" {
+		verifyRepoPath = prTree
+	}
+
 	pyArgs := []string{"verify", resultsPath, "--analyzer-output", verifyAnalyzerOutput}
 	if verifyOutput != "" {
 		pyArgs = append(pyArgs, "--output", verifyOutput)
@@ -115,13 +139,15 @@ func runVerify(cmd *cobra.Command, args []string) {
 		pyArgs = append(pyArgs, "--llm-config", verifyLLMConfig)
 	}
 
-	result, err := python.Invoke(rt.Path, pyArgs, "", quiet, requireAPIKey(), nil)
+	result, err := python.Invoke(rt.Path, pyArgs, "", quiet, apiKey, nil)
 	if err != nil {
 		output.PrintError(err.Error())
+		cleanupPR()
 		os.Exit(2)
 	}
 
 	if result.Envelope.Status == "interrupted" {
+		cleanupPR()
 		os.Exit(130)
 	} else if jsonOutput {
 		output.PrintJSON(result.Envelope)
@@ -133,5 +159,6 @@ func runVerify(cmd *cobra.Command, args []string) {
 		output.PrintErrors(result.Envelope.Errors)
 	}
 
+	cleanupPR()
 	os.Exit(result.ExitCode)
 }

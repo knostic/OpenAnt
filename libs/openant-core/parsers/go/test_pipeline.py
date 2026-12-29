@@ -66,6 +66,7 @@ from utilities.file_io import open_utf8, read_json, run_utf8, write_json
 # orchestrator is a SUBPROCESS of core/parser_adapter.py, never an import of
 # it, so there is no cycle.
 from core.parser_adapter import _file_lock
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS
 
 # The lockfile sits next to the binary it guards, which keeps it on the same
 # filesystem as the build target -- the clause PR #422 carried over from the JS
@@ -187,6 +188,7 @@ class GoPipelineTest:
         processing_level: ProcessingLevel = ProcessingLevel.ALL,
         skip_tests: bool = False,
         depth: int = 3,
+        max_enhanced_chars: int = DEFAULT_MAX_ENHANCED_CODE_CHARS,
         name: str = None,
         library_mode: bool = False
     ):
@@ -198,6 +200,7 @@ class GoPipelineTest:
         self.processing_level = processing_level
         self.skip_tests = skip_tests
         self.depth = depth
+        self.max_enhanced_chars = max_enhanced_chars
         self.dataset_name = name
         self.library_mode = library_mode
 
@@ -477,6 +480,8 @@ class GoPipelineTest:
             command.append('--skip-tests')
         if self.depth != 3:
             command.extend(['--depth', str(self.depth)])
+        if self.max_enhanced_chars != DEFAULT_MAX_ENHANCED_CODE_CHARS:
+            command.extend(['--max-enhanced-chars', str(self.max_enhanced_chars)])
         command.extend(['--analyzer-output', self.analyzer_output_file])
         command.append(self.repo_path)
 
@@ -1425,6 +1430,12 @@ Examples:
         help='Max dependency resolution depth (default: 3)'
     )
     parser.add_argument(
+        '--max-enhanced-chars',
+        type=int,
+        default=DEFAULT_MAX_ENHANCED_CODE_CHARS,
+        help='Per-unit code-point budget for assembled enhanced code (#721; 0 disables)'
+    )
+    parser.add_argument(
         '--name', '-n',
         default=None,
         help='Dataset name (default: derived from repo path)'
@@ -1456,6 +1467,7 @@ Examples:
         processing_level=processing_level,
         skip_tests=args.skip_tests,
         depth=args.depth,
+        max_enhanced_chars=args.max_enhanced_chars,
         name=args.name,
         library_mode=args.library_mode
     )

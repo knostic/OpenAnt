@@ -79,6 +79,7 @@ SYM_ARROW = "→" if _UNICODE_OK else "->"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from utilities.context_enhancer import ContextEnhancer
 from utilities.prune_telemetry import borrowed_guard_record, merge_guard_record, orphan_root_retention
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS
 from utilities.agentic_enhancer import (EntryPointDetector, ReachabilityAnalyzer,
                                           blackout_warning, library_seed_ids,
                                           reachability_filter_record)
@@ -106,6 +107,7 @@ class PipelineTest:
         processing_level: ProcessingLevel = ProcessingLevel.ALL,
         skip_tests: bool = False,
         depth: int = 3,
+        max_enhanced_chars: int = DEFAULT_MAX_ENHANCED_CODE_CHARS,
         name: str = None,
         library_mode: bool = False
     ):
@@ -117,6 +119,7 @@ class PipelineTest:
         self.processing_level = processing_level
         self.skip_tests = skip_tests
         self.depth = depth
+        self.max_enhanced_chars = max_enhanced_chars
         self.dataset_name = name
         self.library_mode = library_mode
 
@@ -480,6 +483,8 @@ class PipelineTest:
         command = ['node', self.unit_generator, self.analyzer_output_file, '--output', self.dataset_file]
         if self.depth != 3:
             command.extend(['--depth', str(self.depth)])
+        if self.max_enhanced_chars != DEFAULT_MAX_ENHANCED_CODE_CHARS:
+            command.extend(['--max-enhanced-chars', str(self.max_enhanced_chars)])
         if self.dataset_name:
             command.extend(['--name', self.dataset_name])
 
@@ -1458,6 +1463,12 @@ Examples:
             help='Max dependency resolution depth (default: 3)'
         )
         parser.add_argument(
+            '--max-enhanced-chars',
+            type=int,
+            default=DEFAULT_MAX_ENHANCED_CODE_CHARS,
+            help='Per-unit code-point budget for assembled enhanced code (#721; 0 disables)'
+        )
+        parser.add_argument(
             '--name', '-n',
             default=None,
             help='Dataset name (default: derived from repo path)'
@@ -1478,6 +1489,7 @@ Examples:
         skip_tests = args.skip_tests
         depth = args.depth
         name = args.name
+        max_enhanced_chars = args.max_enhanced_chars
         library_mode = args.library_mode
 
     if not os.path.exists(repo_path):
@@ -1502,6 +1514,7 @@ Examples:
         processing_level=processing_level,
         skip_tests=skip_tests,
         depth=depth,
+        max_enhanced_chars=max_enhanced_chars,
         name=name,
         library_mode=library_mode
     )

@@ -57,6 +57,7 @@ from repository_scanner import RepositoryScanner
 from function_extractor import FunctionExtractor
 from call_graph_builder import CallGraphBuilder
 from unit_generator import UnitGenerator
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS
 
 
 class ProcessingLevel(Enum):
@@ -90,6 +91,7 @@ class CPipelineTest:
         skip_tests: bool = False,
         depth: int = 3,
         name: str = None,
+        max_enhanced_chars: int = DEFAULT_MAX_ENHANCED_CODE_CHARS,
         library_mode: bool = False
     ):
         self.repo_path = os.path.abspath(repo_path)
@@ -100,6 +102,7 @@ class CPipelineTest:
         self.processing_level = processing_level
         self.skip_tests = skip_tests
         self.depth = depth
+        self.max_enhanced_chars = max_enhanced_chars
         self.dataset_name = name
         self.library_mode = library_mode
 
@@ -123,6 +126,14 @@ class CPipelineTest:
             'processing_level': processing_level.value,
             'stages': {}
         }
+
+    def _unit_generator_options(self) -> dict:
+        """The options the unit generator is built with (one builder, so the
+        budget's reach from the CLI to the generator is testable directly)."""
+        opts = {'max_depth': self.depth, 'max_enhanced_chars': self.max_enhanced_chars}
+        if self.dataset_name:
+            opts['dataset_name'] = self.dataset_name
+        return opts
 
     def setup(self):
         """Create output directory."""
@@ -181,10 +192,7 @@ class CPipelineTest:
 
             # Stage 4: Generate units
             print("  [4/4] Generating dataset units...")
-            opts = {'max_depth': self.depth}
-            if self.dataset_name:
-                opts['dataset_name'] = self.dataset_name
-            generator = UnitGenerator(graph_result, opts)
+            generator = UnitGenerator(graph_result, self._unit_generator_options())
             dataset = generator.generate_units()
             unit_count = dataset['statistics']['total_units']
             print(f"         Generated {unit_count} units")
@@ -1094,6 +1102,12 @@ Examples:
         help='Max dependency resolution depth (default: 3)'
     )
     parser.add_argument(
+        '--max-enhanced-chars',
+        type=int,
+        default=DEFAULT_MAX_ENHANCED_CODE_CHARS,
+        help='Per-unit code-point budget for assembled enhanced code (#721; 0 disables)'
+    )
+    parser.add_argument(
         '--name', '-n',
         default=None,
         help='Dataset name (default: derived from repo path)'
@@ -1124,6 +1138,7 @@ Examples:
         processing_level=processing_level,
         skip_tests=args.skip_tests,
         depth=args.depth,
+        max_enhanced_chars=args.max_enhanced_chars,
         name=args.name,
         library_mode=args.library_mode
     )
