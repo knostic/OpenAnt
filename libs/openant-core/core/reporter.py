@@ -215,6 +215,10 @@ def _dedup_caller_callee(
 
     # Identify callees to remove.
     remove_keys: set[str] = set()
+    # #725: every collapse edge (callee -> the sole caller it collapses into),
+    # kept so the groups of findings the edges join can be checked for a
+    # surviving representative.
+    collapse_into: dict[str, str] = {}
     for callee_key, callers in reverse_cg.items():
         if len(callers) != 1:
             continue  # multiple callers — not safe to collapse
@@ -225,6 +229,56 @@ def _dedup_caller_callee(
         callee_cwe = cwe_by_key[callee_key]
         if caller_cwe and caller_cwe != 0 and caller_cwe == callee_cwe:
             remove_keys.add(callee_key)
+            collapse_into[callee_key] = caller_key
+
+    # #725: no group may lose every finding. Findings joined by collapse
+    # edges form a group; a chain's head is never a removal target, so a
+    # chain keeps it. In a call cycle (mutual recursion) every member is
+    # another member's sole callee — and a self-call is its own — so every
+    # member would be removed and the cycle's findings would vanish
+    # entirely. When a group's every member is slated for removal, the
+    # lexicographically first key of the group's CYCLE survives as its
+    # representative.
+    if remove_keys:
+        _parent: dict[str, str] = {}
+
+        def _find(x: str) -> str:
+            _parent.setdefault(x, x)
+            while _parent[x] != x:
+                _parent[x] = _parent[_parent[x]]
+                x = _parent[x]
+            return x
+
+        for callee_key, caller_key in collapse_into.items():
+            _rc, _rp = _find(callee_key), _find(caller_key)
+            if _rc != _rp:
+                _parent[_rc] = _rp
+        _groups: dict[str, list[str]] = {}
+        for key in _parent:
+            _groups.setdefault(_find(key), []).append(key)
+        for _members in _groups.values():
+            if all(k in remove_keys for k in _members):
+                # r1-F1: the representative comes from the CYCLE, never from
+                # a chain hanging below it (a leaf that merely sorts first
+                # would survive while both cycle members collapse — the
+                # callee-into-caller policy inverted). Every member of an
+                # all-removed group has an out-edge, so walking from any
+                # member reaches the cycle; the survivor is the first key
+                # of the cycle itself.
+                _seen: list[str] = []
+                _seen_set: set[str] = set()
+                _cur = min(_members)
+                while _cur not in _seen_set:
+                    _seen.append(_cur)
+                    _seen_set.add(_cur)
+                    _cur = collapse_into[_cur]
+                _representative = min(_seen[_seen.index(_cur):])
+                remove_keys.discard(_representative)
+                # r1-F3: a lone self-call is a group of one that was never
+                # really deduplicated — nothing to announce
+                if len(_members) > 1:
+                    print(f"[Report] Kept {_representative} as the surviving representative "
+                          "of a caller/callee cycle", file=sys.stderr)
 
     if not remove_keys:
         return confirmed
