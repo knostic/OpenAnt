@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/knostic/open-ant-cli/internal/checkpoint"
+	"github.com/knostic/open-ant-cli/internal/git"
 	"github.com/knostic/open-ant-cli/internal/output"
 	"github.com/knostic/open-ant-cli/internal/python"
 	"github.com/spf13/cobra"
@@ -74,6 +75,34 @@ func runDynamicTest(cmd *cobra.Command, args []string) {
 		}
 	}
 
+	// #665 cycle 3's F2 lesson: the API key is resolved BEFORE the PR
+	// fetch below (requireAPIKey() os.Exit(2)s; as a python.Invoke
+	// ARGUMENT it ran after the fetch and would strand the workspace).
+	apiKey := requireAPIKey()
+
+	// #665 Finding 1: the source pre-staged into the Docker build context
+	// must be the SCANNED tree. On a PR-stamped project that is the PR
+	// head in an ISOLATED worktree, not the user's BASE checkout. This
+	// verb has no --repo-path flag, so there is no explicit override to
+	// honour. Cleanup is EXPLICIT at every exit arm from here down.
+	dynamicTestRepoPath := ""
+	if ctx != nil && ctx.Project != nil && ctx.RepoPath != "" {
+		dynamicTestRepoPath = ctx.RepoPath
+	}
+	prTree, prwt, err := resolveStepRepoPath(ctx, false)
+	if err != nil {
+		output.PrintError(err.Error())
+		os.Exit(2)
+	}
+	cleanupPR := func() {
+		if prwt.Worktree != "" {
+			git.CleanupPRWorktree(ctx.RepoPath, prwt.Worktree, prwt.Ref)
+		}
+	}
+	if prTree != "" {
+		dynamicTestRepoPath = prTree
+	}
+
 	pyArgs := []string{"dynamic-test", pipelineOutputPath}
 	if dynamicTestOutput != "" {
 		pyArgs = append(pyArgs, "--output", dynamicTestOutput)
@@ -83,21 +112,24 @@ func runDynamicTest(cmd *cobra.Command, args []string) {
 	}
 
 	// Pass repo path so the dynamic tester can pre-stage source files into
-	// the Docker build context.
-	if ctx != nil && ctx.Project != nil && ctx.RepoPath != "" {
-		pyArgs = append(pyArgs, "--repo-path", ctx.RepoPath)
+	// the Docker build context (the PR head's source on a PR-stamped
+	// project — see the resolution above).
+	if dynamicTestRepoPath != "" {
+		pyArgs = append(pyArgs, "--repo-path", dynamicTestRepoPath)
 	}
 	if dynamicTestLLMConfig != "" {
 		pyArgs = append(pyArgs, "--llm-config", dynamicTestLLMConfig)
 	}
 
-	result, err := python.Invoke(rt.Path, pyArgs, "", quiet, requireAPIKey(), nil)
+	result, err := python.Invoke(rt.Path, pyArgs, "", quiet, apiKey, nil)
 	if err != nil {
 		output.PrintError(err.Error())
+		cleanupPR()
 		os.Exit(2)
 	}
 
 	if result.Envelope.Status == "interrupted" {
+		cleanupPR()
 		os.Exit(130)
 	} else if jsonOutput {
 		output.PrintJSON(result.Envelope)
@@ -109,5 +141,6 @@ func runDynamicTest(cmd *cobra.Command, args []string) {
 		output.PrintErrors(result.Envelope.Errors)
 	}
 
+	cleanupPR()
 	os.Exit(result.ExitCode)
 }
