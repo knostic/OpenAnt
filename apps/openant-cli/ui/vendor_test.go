@@ -41,7 +41,7 @@ var uiVendorScripts = []struct {
 	sha256 string
 	banner string
 }{
-	{"marked-18.4.4.min.js", "0ed2fd79984286a663bb6e8f0b049bf0b2013cbc1a8c577c00e219d60903571c", "marked v"},
+	{"marked-18.4.5.min.js", "0ed2fd79984286a663bb6e8f0b049bf0b2013cbc1a8c577c00e219d60903571c", "marked v"},
 	{"dompurify-3.5.2.min.js", "4393b00a2550753ce7ea2b54034f88d9a0759242af9d28c4315823ee52aaf4f9", "DOMPurify "},
 }
 
