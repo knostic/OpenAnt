@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 from utilities.file_io import read_json, open_utf8
 from core.file_boundary import neutralize_boundaries
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS, assemble_budgeted_parts, max_enhanced_chars_from
 
 
 # File boundary marker for enhanced code
@@ -112,6 +113,9 @@ class UnitGenerator:
         self.repo_path = call_graph_data.get('repository', '')
 
         self.max_depth = options.get('max_depth', 3)
+        # #721: the per-unit budget for the assembled enhanced code (0 or a
+        # negative value disables it).
+        self.max_enhanced_chars = max_enhanced_chars_from(options)
         self.dataset_name = options.get('dataset_name', Path(self.repo_path).name if self.repo_path else 'dataset')
 
         self.units: List[Dict] = []
@@ -169,62 +173,26 @@ class UnitGenerator:
 
         return callers
 
+    def assemble_enhanced_code_budgeted(self, func_data: Dict,
+                                        upstream_deps: List[Dict],
+                                        downstream_callers: List[Dict]
+                                        ) -> tuple[str, List[Dict], List[Dict]]:
+        """Assemble enhanced code within the per-unit budget (#721): the shared
+        C-shaped assembler. Returns ``(text, included_upstream,
+        included_downstream)`` so ``files_included`` names only the
+        dependencies whose code is present. The primary always comes first and
+        is truncated only when it alone exceeds the budget; the remaining parts
+        are included in order while the whole fits; the first part that does not
+        fit ends the selection and an explicit truncation marker is appended as
+        its own boundary-separated part."""
+        return assemble_budgeted_parts(func_data, upstream_deps, downstream_callers,
+                                      FILE_BOUNDARY, self.max_enhanced_chars, neutralize_boundaries)
+
     def assemble_enhanced_code(self, func_data: Dict,
                                 upstream_deps: List[Dict],
                                 downstream_callers: List[Dict]) -> str:
-        """
-        Assemble enhanced code with all dependencies using file boundary markers.
-
-        This creates a single code string that contains:
-        1. The primary function code (first, most important)
-        2. Upstream dependencies (functions this code calls)
-        3. Downstream callers (functions that call this code)
-
-        Each section is separated by FILE_BOUNDARY markers to help the LLM
-        understand that code comes from different files.
-
-        The order is intentional:
-        - Primary code first so the LLM focuses on it
-        - Upstream deps next for data flow understanding
-        - Downstream callers last for context on usage
-
-        Args:
-            func_data: Metadata for the primary function
-            upstream_deps: List of dependency function metadata dicts
-            downstream_callers: List of caller function metadata dicts
-
-        Returns:
-            str: Combined code string with file boundary markers
-        """
-        parts = []
-        included_code: Set[str] = set()
-
-        # Add primary code first
-        primary_code = func_data.get('code', '')
-        parts.append(primary_code)
-        included_code.add(primary_code)
-
-        # Add upstream dependencies (functions this calls)
-        for dep in upstream_deps:
-            dep_code = dep.get('code', '')
-            if dep_code and dep_code not in included_code:
-                parts.append(dep_code)
-                included_code.add(dep_code)
-
-        # Add downstream callers (functions that call this)
-        for caller in downstream_callers:
-            caller_code = caller.get('code', '')
-            if caller_code and caller_code not in included_code:
-                parts.append(caller_code)
-                included_code.add(caller_code)
-
-        # Defang boundary-shaped lines in each piece BEFORE joining. Every element
-        # of `parts` is source from the scanned repository, so a file may contain a
-        # line that mimics the separator; once joined, a forged marker and ours are
-        # indistinguishable and the split relabels the attacker's payload as
-        # do-not-analyze context. Neutralizing at composition is the only layer that
-        # can still tell them apart.
-        return FILE_BOUNDARY.join(neutralize_boundaries(p) for p in parts)
+        """The assembled enhanced code text (budgeted; see assemble_enhanced_code_budgeted)."""
+        return self.assemble_enhanced_code_budgeted(func_data, upstream_deps, downstream_callers)[0]
 
     def collect_files_included(self, primary_file: str,
                                 upstream_deps: List[Dict],
@@ -281,9 +249,12 @@ class UnitGenerator:
                     'class_name': caller_func.get('class_name'),
                 })
 
-        enhanced_code = self.assemble_enhanced_code(func_data, upstream_deps, downstream_callers)
-        files_included = self.collect_files_included(file_path, upstream_deps, downstream_callers)
-        has_deps_inlined = len(upstream_deps) > 0 or len(downstream_callers) > 0
+        enhanced_code, included_upstream, included_callers = self.assemble_enhanced_code_budgeted(
+            func_data, upstream_deps, downstream_callers)
+        # #721: the file list names only the dependencies whose code is present
+        files_included = self.collect_files_included(file_path, included_upstream, included_callers)
+        # #721: true only when dependency code is actually present after the budget
+        has_deps_inlined = len(included_upstream) > 0 or len(included_callers) > 0
 
         # Get direct calls/callers (depth 1 only)
         direct_calls = self.call_graph.get(func_id, [])
@@ -401,6 +372,8 @@ Examples:
     parser.add_argument('--output', '-o', help='Output file (default: stdout)')
     parser.add_argument('--depth', '-d', type=int, default=3,
                         help='Max dependency resolution depth (default: 3)')
+    parser.add_argument('--max-enhanced-chars', type=int, default=DEFAULT_MAX_ENHANCED_CODE_CHARS,
+                        help='Per-unit code-point budget for assembled enhanced code (#721; 0 disables)')
     parser.add_argument('--name', '-n', help='Dataset name (default: derived from repo path)')
 
     args = parser.parse_args()
@@ -409,6 +382,7 @@ Examples:
         call_graph_data = read_json(args.input_file)
         options = {
             'max_depth': args.depth,
+            'max_enhanced_chars': args.max_enhanced_chars,
         }
         if args.name:
             options['dataset_name'] = args.name

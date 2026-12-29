@@ -53,6 +53,7 @@ from function_extractor import FunctionExtractor
 from call_graph_builder import CallGraphBuilder
 from unit_generator import UnitGenerator
 from utilities.file_io import write_json, open_utf8
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS
 
 
 def generate_analyzer_output(extractor_result: dict, call_graph_result: dict | None = None) -> dict:
@@ -134,6 +135,7 @@ def parse_repository(repo_path: str, options: dict = None) -> tuple:
     """
     options = options or {}
     max_depth = options.get('max_depth', 3)
+    max_enhanced_chars = options.get('max_enhanced_chars', DEFAULT_MAX_ENHANCED_CODE_CHARS)
     dataset_name = options.get('dataset_name', Path(repo_path).name)
     skip_tests = options.get('skip_tests', False)
     output_dir = options.get('output_dir')
@@ -220,6 +222,7 @@ def parse_repository(repo_path: str, options: dict = None) -> tuple:
         print(f"\n[Phase 4] Generating analysis units...", file=sys.stderr)
     generator = UnitGenerator(call_graph_result, {
         'max_depth': max_depth,
+        'max_enhanced_chars': max_enhanced_chars,
         'dataset_name': dataset_name,
     })
     dataset = generator.generate_units()
@@ -299,6 +302,8 @@ Examples:
                         help='Output file for analyzer_output.json (Stage 2 verification support)')
     parser.add_argument('--depth', '-d', type=int, default=3,
                         help='Max dependency resolution depth (default: 3)')
+    parser.add_argument('--max-enhanced-chars', type=int, default=DEFAULT_MAX_ENHANCED_CODE_CHARS,
+                        help='Per-unit code-point budget for assembled enhanced code (#721; 0 disables)')
     parser.add_argument('--name', '-n', help='Dataset name (default: derived from repo path)')
     parser.add_argument('--skip-tests', action='store_true', help='Skip test files')
     parser.add_argument('--intermediates', help='Directory to save intermediate files')
@@ -308,6 +313,7 @@ Examples:
     try:
         options = {
             'max_depth': args.depth,
+            'max_enhanced_chars': args.max_enhanced_chars,
             'skip_tests': args.skip_tests,
         }
         if args.name:
