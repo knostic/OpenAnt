@@ -127,7 +127,9 @@ def test_step_report_records_which_state_won(
 
     step = json.loads((out / "llm-reachability.report.json").read_text())
     assert step.get("summary", {}).get("dataset_persisted") is True, (
-        "the skipped step report does not record that the dataset persisted "
+        "the failed step report does not record that the dataset persisted "
         "— it reads as 'no effects' while downstream consumes the "
         "re-filtered dataset")
-    assert step.get("status") == "skipped"
+    # #726: the step RAISED and the scan continued — failed, not skipped
+    assert step.get("status") == "error"
+    assert step["summary"]["failed"] is True and step["summary"]["continued"] is True
