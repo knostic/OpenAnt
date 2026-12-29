@@ -168,9 +168,18 @@ def aggregate_reachability_telemetry(per_lang: dict) -> dict:
     # not measure the baseline (keep-all/none) contributes nothing —
     # never a fabricated 0.
     _measured_languages = 0
+    _guard_sum: Dict[str, int] = {}   # #722: the orphan guard's counters, summed
     for record in per_lang.values():
         if not isinstance(record, dict):
             continue
+        og = record.get("orphan_guard")
+        if isinstance(og, dict):
+            for key in ("would_prune_units", "orphan_roots", "retained_units",
+                        "pruned_after_guard"):
+                v = og.get(key)
+                if isinstance(v, int) and not isinstance(v, bool):
+                    _guard_sum[key] = _guard_sum.get(key, 0) + v
+            _guard_sum["languages"] = _guard_sum.get("languages", 0) + 1
         for key in ("pruned_orphan_count", "pruned_in_dead_cluster_count",
                     "structural_reachable_units", "units_newly_reachable"):
             v = record.get(key)
@@ -223,6 +232,10 @@ def aggregate_reachability_telemetry(per_lang: dict) -> dict:
     ]
     if advisories:
         out["orphan_advisory"] = "; ".join(advisories)
+    # #722: the guard's decision reaches the scan-wide aggregate (summed
+    # across the languages that fired; absent when none did).
+    if _guard_sum:
+        out["orphan_guard"] = _guard_sum
     return out
 
 def same_model_verification_note(analyze_binding, verify_binding) -> str | None:
