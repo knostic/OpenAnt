@@ -28,6 +28,7 @@ from parsers.zig.repository_scanner import RepositoryScanner
 from parsers.zig.function_extractor import FunctionExtractor
 from parsers.zig.call_graph_builder import CallGraphBuilder
 from parsers.zig.unit_generator import UnitGenerator
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS
 
 
 def main():
@@ -58,6 +59,12 @@ def main():
         type=int,
         default=3,
         help="Maximum depth for dependency resolution",
+    )
+    parser.add_argument(
+        "--max-enhanced-chars",
+        type=int,
+        default=DEFAULT_MAX_ENHANCED_CODE_CHARS,
+        help="Per-unit code-point budget for assembled enhanced code (#721; 0 disables)",
     )
 
     args = parser.parse_args()
@@ -147,6 +154,7 @@ def main():
             call_graph_output,
             str(repo_path),
             dependency_depth=args.dependency_depth,
+            max_enhanced_chars=args.max_enhanced_chars,
         )
         dataset, analyzer_output = generator.generate(name=args.name)
         # #768: the filter's record reaches the DATASET (the reader surface).
