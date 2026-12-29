@@ -148,6 +148,15 @@ def test_enhance_failure_does_not_abort_scan(monkeypatch, tmp_path):
     assert isinstance(result, ScanResult)
     # The completed analyze work survived.
     assert result.metrics.total == 3
+    # #726: the step RAISED and the scan continued — its report reads
+    # failed (not skipped), the scan status follows, and the step is listed
+    # as skipped with the "failed" reason only.
+    import json as _json
+    _step = _json.loads((out / "enhance.report.json").read_text())
+    assert _step["status"] == "error" and _step["summary"]["failed"] is True, _step
+    assert result.skipped_step_reasons.get("enhance") == "failed"
+    assert result.scan_status == "error"
+    assert "enhance" not in _json.loads((out / "scan.report.json").read_text())["summary"]["steps_completed"]
 
 
 def test_verify_failure_does_not_abort_scan(monkeypatch, tmp_path):
@@ -173,6 +182,15 @@ def test_verify_failure_does_not_abort_scan(monkeypatch, tmp_path):
     )
     assert isinstance(result, ScanResult)
     assert result.metrics.total == 3
+    # #726: the step RAISED and the scan continued — its report reads
+    # failed (not skipped), the scan status follows, and the step is listed
+    # as skipped with the "failed" reason only.
+    import json as _json
+    _step = _json.loads((out / "verify.report.json").read_text())
+    assert _step["status"] == "error" and _step["summary"]["failed"] is True, _step
+    assert result.skipped_step_reasons.get("verify") == "failed"
+    assert result.scan_status == "error"
+    assert "verify" not in _json.loads((out / "scan.report.json").read_text())["summary"]["steps_completed"]
 
 
 def test_dynamic_test_failure_does_not_abort_scan(monkeypatch, tmp_path):
@@ -201,6 +219,15 @@ def test_dynamic_test_failure_does_not_abort_scan(monkeypatch, tmp_path):
     )
     assert isinstance(result, ScanResult)
     assert result.metrics.total == 3
+    # #726: the step RAISED and the scan continued — its report reads
+    # failed (not skipped), the scan status follows, and the step is listed
+    # as skipped with the "failed" reason only.
+    import json as _json
+    _step = _json.loads((out / "dynamic-test.report.json").read_text())
+    assert _step["status"] == "error" and _step["summary"]["failed"] is True, _step
+    assert result.skipped_step_reasons.get("dynamic-test") == "failed"
+    assert result.scan_status == "error"
+    assert "dynamic-test" not in _json.loads((out / "scan.report.json").read_text())["summary"]["steps_completed"]
 
 
 def test_required_stage_failure_still_propagates(monkeypatch, tmp_path):

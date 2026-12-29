@@ -136,7 +136,9 @@ class TestStatusContract:
         block = src[src.index('step_context("dynamic-test"'):]
         block = block[:block.index("with step_context", 10) if "with step_context" in block[10:] else len(block)]
         i_helper = block.index("dynamic_test_step_summary(")
-        i_degrade = block.index('ctx.summary = {"skipped": True')
+        # #726: the degrade site is the shared failure recorder (the step
+        # reads failed, not skipped)
+        i_degrade = block.index('_record_step_failure(ctx, result, "dynamic-test"')
         assert i_helper < i_degrade, (
             "the summary assignment must precede the degrade except; "
             f"helper at {i_helper}, degrade at {i_degrade}")
