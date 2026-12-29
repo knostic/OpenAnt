@@ -57,6 +57,7 @@ Options:
   --output, -o    Output file path (default: stdout)
   --skip-tests    Skip test files (*_test.go)
   --depth         Dependency resolution depth (default: 3)
+  --max-enhanced-chars  Per-unit code-point budget for assembled enhanced code (default: 60000; 0 disables)
 
 Examples:
   go_parser scan --output scan_results.json /path/to/repo
@@ -192,6 +193,7 @@ func cmdGenerate(args []string) {
 	fs.StringVar(&outputPath, "o", "", "Output file path (short)")
 	skipTests := fs.Bool("skip-tests", false, "Skip test files")
 	depth := fs.Int("depth", 3, "Dependency resolution depth")
+	maxEnhanced := fs.Int("max-enhanced-chars", DefaultMaxEnhancedCodeChars, "Per-unit code-point budget for assembled enhanced code (#721; 0 disables)")
 	fs.Parse(args)
 
 	if fs.NArg() < 1 {
@@ -206,7 +208,7 @@ func cmdGenerate(args []string) {
 	}
 
 	// Run full pipeline
-	dataset, err := runFullPipeline(repoPath, *skipTests, *depth)
+	dataset, err := runFullPipeline(repoPath, *skipTests, *depth, *maxEnhanced)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -223,6 +225,7 @@ func cmdAll(args []string) {
 	fs.StringVar(&outputPath, "o", "", "Output file path (short)")
 	skipTests := fs.Bool("skip-tests", false, "Skip test files")
 	depth := fs.Int("depth", 3, "Dependency resolution depth")
+	maxEnhanced := fs.Int("max-enhanced-chars", DefaultMaxEnhancedCodeChars, "Per-unit code-point budget for assembled enhanced code (#721; 0 disables)")
 	analyzerOutput := fs.String("analyzer-output", "", "Also output analyzer_output.json")
 	fs.Parse(args)
 
@@ -276,7 +279,7 @@ func cmdAll(args []string) {
 
 	// Stage 4: Generate
 	fmt.Fprintln(os.Stderr, "Stage 4: Generating dataset...")
-	generator := NewGenerator(repoPath, analyzer, callGraph, *depth)
+	generator := NewGenerator(repoPath, analyzer, callGraph, *depth, *maxEnhanced)
 	dataset := generator.Generate()
 	fmt.Fprintf(os.Stderr, "  Generated %d units\n", dataset.Statistics.TotalUnits)
 
@@ -284,7 +287,7 @@ func cmdAll(args []string) {
 	fmt.Fprintln(os.Stderr, "Done!")
 }
 
-func runFullPipeline(repoPath string, skipTests bool, depth int) (*Dataset, error) {
+func runFullPipeline(repoPath string, skipTests bool, depth, maxEnhanced int) (*Dataset, error) {
 	// Stage 1: Scan
 	scanner := NewScanner(repoPath, skipTests)
 	scanResult, err := scanner.Scan()
@@ -308,7 +311,7 @@ func runFullPipeline(repoPath string, skipTests bool, depth int) (*Dataset, erro
 	}
 
 	// Stage 4: Generate
-	generator := NewGenerator(repoPath, analyzer, callGraph, depth)
+	generator := NewGenerator(repoPath, analyzer, callGraph, depth, maxEnhanced)
 	return generator.Generate(), nil
 }
 

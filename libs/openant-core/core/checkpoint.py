@@ -521,6 +521,7 @@ class StepCheckpoint:
         incomplete: int = 0,
         resume_delta: dict | None = None,
         source_changed: int | None = None,
+        not_analyzed: dict | None = None,
     ):
         """Write/overwrite _summary.json in checkpoint dir.
 
@@ -552,6 +553,9 @@ class StepCheckpoint:
                 one the checkpoint was written for (the stale-restore class:
                 an edited function would otherwise get its OLD analysis
                 back). PRESENT-ONLY: None or 0 writes no key.
+            not_analyzed: #718 — the not-analyzed census (the filter/
+                truncation drops + the error reasons + the no-verdict
+                count). PRESENT-ONLY: None or an empty block writes no key.
         """
         self.ensure_dir()
         filepath = os.path.join(self.dir, SUMMARY_FILE)
@@ -575,6 +579,11 @@ class StepCheckpoint:
             # #724: present-only — names the stale restores this resume
             # refused (the units were re-enhanced instead).
             data["source_changed_not_restored"] = source_changed
+        if not_analyzed:
+            # #718: present-only — the not-analyzed census (the filter/
+            # truncation drops + the error reasons + the no-verdict
+            # count); a fully-analyzed step writes no key.
+            data["not_analyzed"] = not_analyzed
         write_json(filepath, data)
     @staticmethod
     def read_summary(checkpoint_dir: str) -> dict | None:

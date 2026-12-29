@@ -238,7 +238,29 @@ def load_ground_truth(name: str) -> dict:
     return read_json(path)
 
 
-def get_ground_truth_verdict(ground_truth: dict, route_key: str) -> str:
+def rekey_ground_truth_for_challenger(results: list, gt_map: dict) -> None:
+    """#719: re-key the challenger's ground-truth join onto the identity.
+
+    The challenger joins ``result["route_key"]`` — the unit id since
+    #719 — against a ground-truth map external files key the OLD way
+    (``METHOD:path``). Every route unit's row carries ``route_info``
+    (the display form); this maps each display-form entry onto the
+    row's identity key so the challenger finds its ground truth.
+    Before this the join missed and every route-unit FP/FN silently
+    dropped from arbitration. IN-PLACE on ``gt_map`` (the map is
+    built fresh each run).
+    """
+    for r in results:
+        ri = r.get("route_info")
+        if not ri:
+            continue
+        disp = f"{ri.get('method', 'GET')}:{ri.get('path', '/unknown')}"
+        if disp in gt_map:
+            gt_map[r.get("route_key")] = gt_map[disp]
+
+
+def get_ground_truth_verdict(ground_truth: dict, route_key: str,
+                             route_info: dict | None = None) -> str:
     """
     Get the expected verdict for a route from ground truth.
 
@@ -251,13 +273,22 @@ def get_ground_truth_verdict(ground_truth: dict, route_key: str) -> str:
     # Check true_positives (vulnerable routes)
     true_positives = categories.get("true_positives", {}).get("routes", [])
     for route in true_positives:
+        # #719: the result's identity is the unit id; external ground
+        # truth files may key routes the OLD way (METHOD:path) — the
+        # route_info display form matches those
         if route.get("route_key") == route_key:
+            return "VULNERABLE"
+        if route_info and route.get("route_key") == \
+                f"{route_info.get('method', 'GET')}:{route_info.get('path', '/unknown')}":
             return "VULNERABLE"
 
     # Check true_negatives (safe routes)
     true_negatives = categories.get("true_negatives", {}).get("routes", [])
     for route in true_negatives:
         if route.get("route_key") == route_key:
+            return "SAFE"
+        if route_info and route.get("route_key") == \
+                f"{route_info.get('method', 'GET')}:{route_info.get('path', '/unknown')}":
             return "SAFE"
 
     return "UNKNOWN"
@@ -394,11 +425,11 @@ def run_experiment(
 
             # Track code for this route (for challenger)
             code_field = unit.get("code", {})
-            route = unit.get("route") or {}
-            if route:
-                route_key = f"{route.get('method', 'GET')}:{route.get('path', '/unknown')}"
-            else:
-                route_key = unit.get("id", "unknown")
+            # #719: the identity is the unit id (the shared helper — the
+            # real analyze_unit keys its result rows on the SAME identity;
+            # the old METHOD:path form collided across files)
+            from core.analysis_core import _route_identity
+            route_key, _disp, _handler, _info = _route_identity(unit)
             if isinstance(code_field, dict):
                 code_by_route[route_key] = code_field.get("primary_code", "")
             else:
@@ -421,24 +452,23 @@ def run_experiment(
                 original_code = code_field.get("primary_code", "") if isinstance(code_field, dict) else code_field
                 files_included = code_field.get("primary_origin", {}).get("files_included", []) if isinstance(code_field, dict) else []
 
-                # Get route info for prompt generation
-                route = unit.get("route") or {}
-                if route:
-                    route_key = f"{route.get('method', 'GET')}:{route.get('path', '/unknown')}"
-                    # (the handler name was never consumed here)
-                else:
-                    route_key = unit.get("id", "unknown")
-                    pass
+                # Get route info (#719: the shared identity helper)
+                from core.analysis_core import _route_identity
+                route_key, _disp, _handler, _info = _route_identity(unit)
 
                 # Language defaults to "code" for generic code block formatting
                 language = "code"
 
                 # Create a prompt generator function for the corrector
                 def make_prompt(expanded_code, expanded_files):
+                    # #719 (the r2-F3 catch): the display form — the
+                    # pre-fix prompt bytes (the first draft's
+                    # _route_identity call discarded _disp here and the
+                    # correction prompt's context line read the identity)
                     return get_analysis_prompt(
                         code=expanded_code,
                         language=language,
-                        route=route_key,
+                        route=_disp,
                         files_included=expanded_files
                     )
 
@@ -461,7 +491,12 @@ def run_experiment(
                     print(f"      Correction failed: {correction_status}")
 
                 # Preserve route_key and other metadata from original result
+                # (#719 r3-F2: route_info too — the REAL corrector returns
+                # a FRESH parse_response dict, so without this the ground
+                # truth's route_info fallback (and the challenger's join)
+                # miss for every corrected route unit)
                 corrected_result["route_key"] = result.get("route_key")
+                corrected_result["route_info"] = result.get("route_info")
                 corrected_result["code_length"] = result.get("code_length")
                 corrected_result["has_deps_inlined"] = result.get("has_deps_inlined")
                 result = corrected_result
@@ -469,7 +504,9 @@ def run_experiment(
             results.append(result)
 
             # Get ground truth
-            expected = get_ground_truth_verdict(ground_truth, result["route_key"])
+            expected = get_ground_truth_verdict(
+                ground_truth, result["route_key"],
+                route_info=result.get("route_info"))
             actual = result.get("verdict", "ERROR")
 
             result["expected"] = expected
@@ -690,6 +727,14 @@ def run_experiment(
                     "vulnerable": False,
                     "type": None
                 }
+
+        # #719 (the r2-F2 catch): the challenger joins result["route_key"]
+        # (now the unit id) against the ground-truth map — which external
+        # files key the OLD way (METHOD:path). The named helper re-keys
+        # the join (the r7 catch: the inline loop was pinned by nothing —
+        # deleting it left the battery green; the helper is the single
+        # source both the harness and the test drive).
+        rekey_ground_truth_for_challenger(results, gt_for_challenger)
 
         # Run the challenger
         challenger = GroundTruthChallenger(analyze_binding)

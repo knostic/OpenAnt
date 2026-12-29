@@ -1,27 +1,142 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+// #721: the per-unit budget for assembled enhanced code. A LITERAL COPY of
+// parsers/enhanced_code_budget.py (DEFAULT_MAX_ENHANCED_CODE_CHARS and the
+// marker sentence); tests/parsers/go/test_issue721_inliner_budget_parity.py
+// pins the two to each other so a change on one side cannot drift silently.
+const DefaultMaxEnhancedCodeChars = 60000
+
+const enhancedCodeMarkerRoom = 160
+
+// enhancedCodeTruncationMarker is the one marker sentence every generator
+// appends (the same text as the Python and JavaScript generators).
+func enhancedCodeTruncationMarker(omitted, budget int, primaryTruncated bool) string {
+	what := fmt.Sprintf("%d dependency part(s) omitted", omitted)
+	if primaryTruncated {
+		what = "the primary code was truncated"
+	}
+	return fmt.Sprintf("... [enhanced code truncated at %d chars: %s (#721)]", budget, what)
+}
+
+// truncateRunes returns the longest prefix of s that is at most maxRunes code
+// points long (a prefix cut; it always ends on a rune boundary).
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	cut := 0
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+		cut = i
+	}
+	return s[:cut]
+}
+
+// truncateRunesBytes is the byte-budget form (kept for the boundary test).
+func truncateRunesBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		if maxBytes <= 0 {
+			return ""
+		}
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// budgetChunk is one (text, filePath) part of an assembly: the first is the
+// primary (no leading boundary), every later chunk carries its boundary.
+type budgetChunk struct {
+	text     string
+	filePath string
+}
+
+// budgetChunks is the shared selection (parsers/enhanced_code_budget.budget_chunks):
+// the primary chunk is always kept (truncated only when it alone exceeds the
+// budget); the remaining chunks are included in order while the whole fits; the
+// first chunk that does not fit ends the selection and the marker is appended.
+func budgetChunks(chunks []budgetChunk, maxChars int, boundary string) (included []budgetChunk, marker string, primaryTruncated bool) {
+	if maxChars <= 0 || len(chunks) == 0 {
+		return chunks, "", false
+	}
+	primary := chunks[0]
+	// a "char" is a Unicode code point everywhere (the Python module measures code
+	// points); len() counts bytes in Go, so the budget is measured in runes
+	if utf8.RuneCountInString(primary.text) > maxChars {
+		m := enhancedCodeTruncationMarker(0, maxChars, true)
+		room := maxChars - utf8.RuneCountInString(boundary) - utf8.RuneCountInString(m)
+		if room < 0 {
+			room = 0
+		}
+		if room > maxChars {
+			room = maxChars
+		}
+		// the prefix cut ends on a rune boundary: a byte cut could split a
+		// multi-byte UTF-8 sequence and emit invalid UTF-8 as primary_code
+		return []budgetChunk{{truncateRunes(primary.text, room), primary.filePath}}, boundary + m, true
+	}
+	// Pass 1: does everything fit the budget as stated? Then the assembly is
+	// byte-identical to the unbudgeted render and carries no marker.
+	totalAll := 0
+	for _, chunk := range chunks {
+		totalAll += utf8.RuneCountInString(chunk.text)
+	}
+	if totalAll <= maxChars {
+		return chunks, "", false
+	}
+	// Pass 2: something must be omitted, so room is reserved for the marker line.
+	limit := maxChars - enhancedCodeMarkerRoom
+	included = []budgetChunk{primary}
+	total := utf8.RuneCountInString(primary.text)
+	omitted := 0
+	for _, chunk := range chunks[1:] {
+		if total+utf8.RuneCountInString(chunk.text) <= limit {
+			included = append(included, chunk)
+			total += utf8.RuneCountInString(chunk.text)
+		} else {
+			omitted = len(chunks) - len(included)
+			break
+		}
+	}
+	return included, boundary + enhancedCodeTruncationMarker(omitted, maxChars, false), false
+}
 
 // Generator creates OpenAnt-compatible dataset units
 type Generator struct {
-	repoPath  string
-	maxDepth  int
-	analyzer  *AnalyzerOutput
-	callGraph *CallGraph
+	repoPath         string
+	maxDepth         int
+	maxEnhancedChars int
+	analyzer         *AnalyzerOutput
+	callGraph        *CallGraph
 }
 
 // NewGenerator creates a new unit generator
-func NewGenerator(repoPath string, analyzer *AnalyzerOutput, callGraph *CallGraph, maxDepth int) *Generator {
+func NewGenerator(repoPath string, analyzer *AnalyzerOutput, callGraph *CallGraph, maxDepth, maxEnhancedChars int) *Generator {
 	return &Generator{
-		repoPath:  repoPath,
-		maxDepth:  maxDepth,
-		analyzer:  analyzer,
-		callGraph: callGraph,
+		repoPath:         repoPath,
+		maxDepth:         maxDepth,
+		maxEnhancedChars: maxEnhancedChars,
+		analyzer:         analyzer,
+		callGraph:        callGraph,
 	}
 }
 
@@ -102,10 +217,11 @@ func (g *Generator) createUnit(funcID string, funcInfo FunctionInfo) Unit {
 	// Get all downstream callers (BFS)
 	downstream := g.getDownstream(funcID)
 
-	primaryCode, filesIncluded := g.assembleEnhancedCode(funcInfo, upstream)
+	primaryCode, filesIncluded, includedChunks := g.assembleEnhancedCode(funcInfo, upstream)
 	originalLength := len(funcInfo.Code)
 	enhancedLength := len(primaryCode)
-	depsInlined := enhancedLength > originalLength
+	// #721: true only when dependency code is actually present after the budget
+	depsInlined := includedChunks > 1
 
 	return Unit{
 		ID:       funcID,
@@ -225,12 +341,14 @@ func (g *Generator) getDownstream(funcID string) []string {
 }
 
 // assembleEnhancedCode combines primary code with upstream dependencies
-func (g *Generator) assembleEnhancedCode(funcInfo FunctionInfo, upstream []string) (string, []string) {
-	var parts []string
+func (g *Generator) assembleEnhancedCode(funcInfo FunctionInfo, upstream []string) (string, []string, int) {
 	filesIncluded := []string{funcInfo.FilePath}
 	seenFiles := map[string]bool{funcInfo.FilePath: true}
 
-	parts = append(parts, NeutralizeBoundaries(funcInfo.Code))
+	// #721: (text, filePath) chunks — the primary first, every dependency
+	// already carrying its leading boundary — so the shared budget can select
+	// them and the file list can name only the dependencies actually present.
+	chunks := []budgetChunk{{NeutralizeBoundaries(funcInfo.Code), funcInfo.FilePath}}
 
 	// Add upstream dependencies
 	for _, depID := range upstream {
@@ -239,16 +357,23 @@ func (g *Generator) assembleEnhancedCode(funcInfo FunctionInfo, upstream []strin
 			continue
 		}
 
-		// Track files
-		if !seenFiles[depInfo.FilePath] {
-			seenFiles[depInfo.FilePath] = true
-			filesIncluded = append(filesIncluded, depInfo.FilePath)
-		}
-
 		// Add dependency code with file boundary. Neutralize first: the code is
 		// scanned-repository source and may forge the separator.
-		parts = append(parts, FileBoundary+NeutralizeBoundaries(depInfo.Code))
+		chunks = append(chunks, budgetChunk{FileBoundary + NeutralizeBoundaries(depInfo.Code), depInfo.FilePath})
 	}
 
-	return strings.Join(parts, ""), filesIncluded
+	included, marker, _ := budgetChunks(chunks, g.maxEnhancedChars, FileBoundary)
+	parts := make([]string, 0, len(included)+1)
+	for _, chunk := range included {
+		parts = append(parts, chunk.text)
+		if !seenFiles[chunk.filePath] {
+			seenFiles[chunk.filePath] = true
+			filesIncluded = append(filesIncluded, chunk.filePath)
+		}
+	}
+	if marker != "" {
+		parts = append(parts, marker)
+	}
+
+	return strings.Join(parts, ""), filesIncluded, len(included)
 }
