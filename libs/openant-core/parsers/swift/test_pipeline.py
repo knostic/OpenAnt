@@ -27,11 +27,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from utilities.file_io import write_json  # noqa: E402
-from utilities.prune_telemetry import compute_prune_telemetry  # noqa: E402
+from utilities.prune_telemetry import (  # noqa: E402
+    borrowed_guard_record,
+    compute_prune_telemetry,
+    merge_guard_record,
+    orphan_root_retention,
+)
 from parsers.swift.repository_scanner import RepositoryScanner  # noqa: E402
 from parsers.swift.function_extractor import FunctionExtractor  # noqa: E402
 from parsers.swift.call_graph_builder import CallGraphBuilder  # noqa: E402
 from parsers.swift.unit_generator import UnitGenerator  # noqa: E402
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS
 
 
 def main():
@@ -54,6 +60,7 @@ def main():
         help="Seed the exported public API as entry points (for libraries/frameworks with no main/route/CLI)",
     )
     parser.add_argument("--dependency-depth", type=int, default=3, help="Maximum depth for dependency resolution")
+    parser.add_argument("--max-enhanced-chars", type=int, default=DEFAULT_MAX_ENHANCED_CODE_CHARS, help="Per-unit code-point budget for assembled enhanced code (#721; 0 disables)")
 
     args = parser.parse_args()
 
@@ -118,7 +125,8 @@ def main():
 
         # Stage 4: Unit Generator
         print("[Swift Parser] Stage 4: Generating analysis units...", file=sys.stderr)
-        generator = UnitGenerator(call_graph_output, str(repo_path), dependency_depth=args.dependency_depth)
+        generator = UnitGenerator(call_graph_output, str(repo_path), dependency_depth=args.dependency_depth,
+            max_enhanced_chars=args.max_enhanced_chars)
         dataset, analyzer_output = generator.generate(name=args.name)
         # B3: surface the reachability-filter record (prune telemetry + invariant) in
         # dataset metadata — parity with js/go/c/ruby/php, which all write this block.
@@ -203,6 +211,7 @@ def apply_reachability_filter(call_graph_output: dict, repo_path: str,
 
     detector = EntryPointDetector(functions, call_graph)
     entry_points = detector.detect_entry_points()
+    _structural_eps = set(entry_points)   # #722: before any library union
 
     if library_mode:
         entry_points = entry_points | library_seed_ids(functions)
@@ -220,6 +229,39 @@ def apply_reachability_filter(call_graph_output: dict, repo_path: str,
         print("  [Warning] No entry points detected — keeping all units unfiltered "
               "to avoid a silent blackout.", file=sys.stderr)
         reachable = set(functions.keys())
+
+    # #722: the orphan-rate guard (the #301 advisory's fire condition as a
+    # decision input) — a mostly-orphan prune set is a call graph missing
+    # its edges (the builder's own counted declines), so every orphan root
+    # and its forward closure is retained instead of pruned. Core parity.
+    _run_candidates = set(functions) - set(reachable)
+    _pre_guard_reachable = set(reachable)
+    _guard_retain, _orphan_guard = orphan_root_retention(
+        _run_candidates, call_graph, reverse_call_graph, reachable_ids=reachable)
+    if _orphan_guard is not None:
+        reachable = set(reachable) | _guard_retain
+
+    # #722 / r3-F1: library mode ADDS seeds, and a smaller candidate set can
+    # drop the rate below the threshold — the detector-only run's retention
+    # rides along, so the union can never shrink the kept set.
+    _library_retain, _library_guard = set(), None
+    if library_mode and _structural_eps and entry_points != _structural_eps:
+        _det = ReachabilityAnalyzer(functions=functions, reverse_call_graph=reverse_call_graph,
+                                    entry_points=_structural_eps).get_all_reachable()
+        _library_retain, _library_guard = orphan_root_retention(
+            set(functions) - set(_det), call_graph, reverse_call_graph, reachable_ids=_det)
+        if _library_guard is not None:
+            reachable = set(reachable) | _library_retain
+            if _orphan_guard is None:
+                # r5-F1: describe THIS run; the baseline's own numbers under baseline_record
+                _orphan_guard = borrowed_guard_record(
+                    _run_candidates, _library_retain, "detector_only", _library_guard,
+                    pre_guard_reachable=_pre_guard_reachable, call_graph=call_graph)
+            else:
+                # r6-F1: the outcome keys describe the RUN (own ∪ baseline retention)
+                _orphan_guard = merge_guard_record(
+                    _orphan_guard, _run_candidates, _guard_retain, _library_retain,
+                    {"detector_only": _library_guard["retained_units"]})
 
     filtered_functions = {fid: finfo for fid, finfo in functions.items() if fid in reachable}
     result = call_graph_output.copy()
@@ -274,8 +316,10 @@ def apply_reachability_filter(call_graph_output: dict, repo_path: str,
             # per-pruned rate reads 95% on a library-mode run that pruned 80 of 359.
             _extra, _asym_warning, _orphan_advisory = compute_prune_telemetry(
                 reachable, pruned_ids, call_graph, reverse_call_graph, output_dir,
-                total_parsed_units=original_count)
+                total_parsed_units=original_count, orphan_guard=_orphan_guard)
             rf.update(_extra)
+            if _orphan_guard is not None:
+                rf["orphan_guard"] = _orphan_guard  # #722: present-only
             if _asym_warning:
                 rf["warning"] = _asym_warning
             if _blackout:            # blackout warning takes precedence (core parity)
