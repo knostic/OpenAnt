@@ -78,12 +78,22 @@ def _bounded_read(idx, path, start=1, end=5):
     return "RETURNED", box["value"], box["reason"]
 
 
+def _require_fifo():
+    """FIFOs exist on POSIX only: the Windows CI runner has no os.mkfifo, so
+    the FIFO witnesses skip there (the reader's Windows branch - O_NONBLOCK
+    absent, a directory open refused - is covered by the ordinary-read and
+    refusal-shape tests)."""
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs do not exist on this platform")
+
+
 # --- the read side is bounded ------------------------------------------------
 
 def test_a_fifo_inside_the_repo_does_not_block_the_read(tmp_path):
     """A FIFO inside the scanned tree is refused through fstat on the
     non-blockingly opened descriptor: the call returns within the window
     (the base blocks on open) and the refused descriptor is closed."""
+    _require_fifo()
     fifo = tmp_path / "pipe.c"
     os.mkfifo(fifo)
     from utilities.agentic_enhancer.repository_index import RepositoryIndex
@@ -101,6 +111,7 @@ def test_a_fifo_inside_the_repo_does_not_block_the_read(tmp_path):
 def test_a_symlink_to_a_fifo_is_refused_too(tmp_path):
     """A symlink inside the tree pointing at a FIFO resolves to the FIFO and
     is refused as such (the base's exists() follows the link and blocks)."""
+    _require_fifo()
     fifo = tmp_path / "pipe.c"
     os.mkfifo(fifo)
     link = tmp_path / "link.c"
@@ -116,6 +127,7 @@ def test_a_fifo_swapped_in_before_the_open_is_refused_without_blocking(tmp_path,
     """r2-F1: the open is non-blocking and the check is on the opened
     descriptor — a regular file replaced by a FIFO right before the open
     (after every path check) is still refused within the window."""
+    _require_fifo()
     import os as _os
     real_open = _os.open
     victim = _write(tmp_path, "victim.c", ["int a = 1;\n"])
@@ -236,6 +248,7 @@ def test_a_constructor_failure_closes_the_descriptor(tmp_path, monkeypatch):
 def test_the_refusal_reason_is_kept_per_thread(tmp_path):
     """r8-F1: the enhance loop shares one index across its worker pool — one
     worker's refusal reason must never attach to another worker's result."""
+    _require_fifo()
     import threading
     from utilities.agentic_enhancer.repository_index import RepositoryIndex
     os.mkfifo(tmp_path / "pipe.c")
@@ -310,6 +323,7 @@ def test_a_huge_line_before_the_start_does_not_shift_the_numbering(tmp_path):
 def test_the_agent_is_told_why_a_special_file_was_not_read(tmp_path):
     """The tool's result carries the refusal's reason instead of a generic
     'file may not exist' — the model learns the path is not a regular file."""
+    _require_fifo()
     os.mkfifo(tmp_path / "pipe.c")
     ex = ToolExecutor(_index(tmp_path))
     state, result = _bounded(lambda: ex.execute("read_file_section", {"file_path": "pipe.c", "start_line": 1, "end_line": 5}))
