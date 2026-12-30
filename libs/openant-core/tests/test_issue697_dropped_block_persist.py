@@ -383,6 +383,10 @@ def test_issue697_enhance_loop_carries_kinds():
     ag.entry_points = set()
     ag.reachability = None
     class _NoToolExecutor:
+        # #730: the best-effort include set reads the executor's recorded
+        # reads — the double carries the contract's shape (no reads)
+        read_function_ids: list = []
+
         def set_unit_context(self, *a, **k):
             pass
     ag.tool_executor = _NoToolExecutor()
@@ -483,6 +487,10 @@ def test_issue697_agent_raise_path_carries_kinds():
     ag.reachability = None
 
     class _NoToolExecutor:
+        # #730: the best-effort include set reads the executor's recorded
+        # reads — the double carries the contract's shape (no reads)
+        read_function_ids: list = []
+
         def set_unit_context(self, *a, **k):
             pass
         def execute(self, *a, **k):

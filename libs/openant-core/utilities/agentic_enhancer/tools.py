@@ -175,11 +175,23 @@ class ToolExecutor:
         self.index = index
         self._unit_static_deps: list[str] = []
         self._unit_static_callers: list[str] = []
+        # #730: the function ids the agent READ for the current unit, in
+        # order — the best-effort context an early exit carries forward
+        # (every degenerate exit used to return an empty include set and
+        # discard what the agent had gathered)
+        self._read_function_ids: list[str] = []
+
+    @property
+    def read_function_ids(self) -> list[str]:
+        """#730: the ids read through ``read_function`` for the current unit."""
+        return list(self._read_function_ids)
 
     def set_unit_context(self, static_deps: list[str], static_callers: list[str]):
         """Set static dependency data for the current unit being analyzed."""
         self._unit_static_deps = static_deps or []
         self._unit_static_callers = static_callers or []
+        # #730: a new unit starts with no reads recorded
+        self._read_function_ids = []
 
     def execute(self, tool_name: str, tool_input: dict) -> dict:
         """
@@ -274,6 +286,11 @@ class ToolExecutor:
                 "found": False,
                 "message": f"Function '{function_id}' not found"
             }
+
+        # #730: a successful read is remembered for the current unit — once
+        # per id, in the order read
+        if function_id not in self._read_function_ids:
+            self._read_function_ids.append(function_id)
 
         return {
             "found": True,

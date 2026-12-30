@@ -34,6 +34,10 @@ from ..llm import (
 # never reached enhance either. Shares the thinking-era budget; see
 # llm/helpers.py:DEFAULT_MAX_TOKENS.
 from ..llm.helpers import DEFAULT_MAX_TOKENS
+from parsers.enhanced_code_budget import (
+    DEFAULT_MAX_ENHANCED_CODE_CHARS,
+    budget_chunks,
+)
 from .repository_index import RepositoryIndex
 from .tools import TOOL_DEFINITIONS, ToolExecutor
 from .prompts import SYSTEM_PROMPT, get_user_prompt
@@ -43,6 +47,11 @@ from .reachability_analyzer import ReachabilityAnalyzer
 
 # Safety limits
 MAX_ITERATIONS = 20
+# #730: the best-effort include set an early exit carries — the functions the
+# agent READ before the exit (the tool result cap's size; a unit's analysis
+# that ended early keeps the context it paid for, never a blank slate)
+BEST_EFFORT_INCLUDE_CAP = 10
+_BEST_EFFORT_REASON = "read before the analysis ended early"
 MAX_TOKENS_PER_RESPONSE = DEFAULT_MAX_TOKENS
 
 # Classification stamped on a degenerate exit (agent ended without a completed
@@ -232,6 +241,34 @@ class ContextAgent:
         self.tool_executor = ToolExecutor(index)
         self.entry_points = entry_points or set()
         self.reachability = reachability
+
+    def _best_effort_includes(self) -> list[dict]:
+        """#730: the functions the agent READ before an early exit.
+
+        Every degenerate exit used to return ``include_functions=[]`` and
+        discard what the agent had gathered through ``read_function``; the
+        unit then reached analysis with no agent-gathered context at all.
+        The exit now carries the reads as a best-effort include set — the
+        SAME shape the finish tool's own list has (an object with a string
+        ``id`` the consumer resolves through the index): every distinct
+        successful read, in the order read (the consumer skips the bodies
+        already present in the unit's code and caps the NEW ones at
+        ``BEST_EFFORT_INCLUDE_CAP``). Only successful reads are recorded (a
+        not-found id is not context).
+        """
+        # every recorded read is carried (ids only — small); the consumer
+        # skips the bodies already present and caps the NEW ones
+        return [{"id": fid, "reason": _BEST_EFFORT_REASON}
+                for fid in self.tool_executor.read_function_ids]
+
+    def _exit_usage_context(self, base: str) -> str:
+        """#730: the exit's usage context names the carried context."""
+        carried = len(self._best_effort_includes())
+        if not carried:
+            return base
+        return (f"{base}; {carried} function(s) read before the exit are "
+                "offered as best-effort context (the consumer keeps the first "
+                "new ones within the budget)")
 
     def analyze_unit(
         self,
@@ -517,8 +554,8 @@ class ContextAgent:
                     turns=len(per_turn_usage_details),
                 )
                 return AgentResult(
-                    include_functions=[],
-                    usage_context="Agent did not complete analysis",
+                    include_functions=self._best_effort_includes(),
+                    usage_context=self._exit_usage_context("Agent did not complete analysis"),
                     security_classification=INCOMPLETE_CLASSIFICATION,
                     classification_reasoning="Analysis incomplete",
                     confidence=0.3,
@@ -595,8 +632,8 @@ class ContextAgent:
                     turns=len(per_turn_usage_details),
                 )
                 return AgentResult(
-                    include_functions=[],
-                    usage_context="Agent finish call truncated at max_tokens",
+                    include_functions=self._best_effort_includes(),
+                    usage_context=self._exit_usage_context("Agent finish call truncated at max_tokens"),
                     security_classification=INCOMPLETE_CLASSIFICATION,
                     classification_reasoning="Analysis incomplete - finish call truncated",
                     confidence=0.3,
@@ -673,8 +710,8 @@ class ContextAgent:
                     turns=len(per_turn_usage_details),
                 )
                 return AgentResult(
-                    include_functions=[],
-                    usage_context="Agent response had no tool calls",
+                    include_functions=self._best_effort_includes(),
+                    usage_context=self._exit_usage_context("Agent response had no tool calls"),
                     security_classification=INCOMPLETE_CLASSIFICATION,
                     classification_reasoning="Analysis incomplete - no tool calls",
                     confidence=0.3,
@@ -713,8 +750,8 @@ class ContextAgent:
         )
 
         return AgentResult(
-            include_functions=[],
-            usage_context="Analysis terminated - max iterations reached",
+            include_functions=self._best_effort_includes(),
+            usage_context=self._exit_usage_context("Analysis terminated - max iterations reached"),
             security_classification=INCOMPLETE_CLASSIFICATION,
             classification_reasoning="Could not complete analysis within iteration limit",
             confidence=0.2,
@@ -730,6 +767,54 @@ class ContextAgent:
             **unit_unpriced_kinds(self.tracker),
             usage_details=per_turn_usage_details,
         )
+
+
+def _assemble_include_parts(index, include_functions: list, current_code: str, boundary: str) -> list:
+    """#730: the include list's parts for the budgeted assembly.
+
+    Every entry resolves through the index to a body; a body is skipped when
+    it is a duplicate (the same code as another part) — and, for a
+    best-effort entry (one the agent READ before an early exit, not one the
+    finish tool chose), when its code is already present in the unit's code
+    (the unit's own body, or a static dependency the parser inlined). The
+    best-effort parts are then capped at ``BEST_EFFORT_INCLUDE_CAP`` NEW
+    bodies. Returns ``[(boundary-prefixed neutralized text, file_path)]`` in
+    list order — the budget then keeps what fits.
+    """
+    parts: list = []
+    seen_code = {current_code}
+    seen_ids = set()
+    best_effort_new = 0
+    for func_info in include_functions:
+        if not isinstance(func_info, dict):
+            continue
+        func_id = func_info.get("id", "")
+        if not isinstance(func_id, str) or not func_id or func_id in seen_ids:
+            continue
+        func_data = index.get_function(func_id)
+        if not (func_data and func_data.get("code")):
+            continue
+        code = func_data["code"]
+        seen_ids.add(func_id)
+        is_best_effort = func_info.get("reason") == _BEST_EFFORT_REASON
+        # r2-F4: symmetric — a best-effort body that CONTAINS the unit's code
+        # (an enclosing class or outer function) re-inlines the unit itself
+        if code in seen_code or (is_best_effort and current_code
+                                and (code in current_code or current_code in code)):
+            continue
+        if is_best_effort:
+            if best_effort_new >= BEST_EFFORT_INCLUDE_CAP:
+                continue
+            best_effort_new += 1
+        seen_code.add(code)
+        # #723 (T1 round-6, the 8th producer): the joined parts are
+        # scanned-repo source — a boundary-shaped line in them would split
+        # the unit at the consumer and relabel the payload do-not-analyze.
+        # The producers' contract: defang every part before it enters the blob.
+        colon_idx = func_id.rfind(":")
+        parts.append((boundary + neutralize_boundaries(code),
+                      func_id[:colon_idx] if colon_idx > 0 else None))
+    return parts
 
 
 def enhance_unit_with_agent(
@@ -791,47 +876,71 @@ def enhance_unit_with_agent(
     # stored above (the context_enhancer handler replaced it with an error
     # dict, destroying the verdict and its metadata). The completed
     # context stays; the assembly failure is marked separately.
+    kept: list = []
     if result.include_functions:
         try:
-            additional_code = []
-            additional_files = set()
-
-            for func_info in result.include_functions:
-                func_id = func_info.get("id", "")
-                func_data = index.get_function(func_id)
-
-                if func_data and func_data.get("code"):
-                    # #723 (T1 round-6, the 8th producer): the joined parts are
-                    # scanned-repo source — a boundary-shaped line in them
-                    # would split the unit at the consumer and relabel the
-                    # payload do-not-analyze. The producers' contract: defang
-                    # every part before it enters the blob.
-                    additional_code.append(
-                        neutralize_boundaries(func_data["code"]))
-
-                    # Extract file path from func_id
-                    colon_idx = func_id.rfind(":")
-                    if colon_idx > 0:
-                        additional_files.add(func_id[:colon_idx])
-
-            # Append to primary_code with file boundaries
-            if additional_code:
-                # Emit the marker in the UNIT'S comment syntax. A `//` line injected
-                # into Python or Ruby source is a syntax error, and the downstream
-                # split would not find it in the form those parsers emit.
-                FILE_BOUNDARY = boundary_for_language(unit.get("language"))
-                current_code = unit["code"]["primary_code"]
-                assembled = current_code + FILE_BOUNDARY + FILE_BOUNDARY.join(additional_code)
+            FILE_BOUNDARY = boundary_for_language(unit.get("language"))
+            current_code = unit["code"]["primary_code"]
+            # #730 (r1-F1/F2/F3): the include list is assembled through the
+            # #721 budget (the agentic consumer never applied it — a completed
+            # analysis's list was uncapped, and the best-effort list of an
+            # early exit could carry ten full bodies into a context overflow
+            # at analysis); bodies already present in the unit's code are
+            # skipped for the best-effort entries (a self-read, or a static
+            # dependency the parser already inlined — the prompt tells the
+            # agent to read those FIRST, so they would otherwise spend the
+            # ten slots on duplicates); every body is deduplicated by code.
+            parts = _assemble_include_parts(index, result.include_functions, current_code, FILE_BOUNDARY)
+            # C730-02: a list that added NO part leaves the primary exactly as
+            # the parser left it — the agentic stage budgets the assembly it
+            # grew, it never truncates a primary it did not touch (the
+            # unresolved-id list of a completed finish used to be a no-op)
+            if parts:
+                # C730-06: the agentic stage budgets ONLY the parts it ADDS —
+                # it never cuts the primary the parser already built. The cap
+                # floor is the primary's own length, so the agent's parts are
+                # selected against the budget REMAINING after the primary and
+                # a primary that alone exceeds the cap degrades to the
+                # marker-only path (every part omitted, the overflow recorded
+                # by the marker + `enhanced_truncated`) instead of being
+                # truncated. Reachable two ways: a primary parsed under a
+                # raised `--max-enhanced-chars`, and the 60,001–60,110 band
+                # `assemble_budgeted_parts` itself emits at the DEFAULT cap —
+                # both were cut mid-line, the parser's own #721 marker
+                # deleted, and `deps_inlined=False`/`files_included=[]`
+                # written over dependency code that is still present.
+                max_chars = max(DEFAULT_MAX_ENHANCED_CODE_CHARS, len(current_code))
+                budget = budget_chunks([(current_code, None)] + parts,
+                                       max_chars, FILE_BOUNDARY)
+                kept = budget.included[1:]
+                additional_files = {file_path for _, file_path in kept if file_path}
                 # #614 review: compute the metadata into locals FIRST and
                 # commit primary_code + primary_origin LAST — a raise in the
                 # metadata computation no longer leaves inlined code with
                 # deps_inlined unset (a partial state the wrap would swallow).
                 origin = unit["code"].get("primary_origin", {})
                 current_files = set(origin.get("files_included", []))
-                origin["files_included"] = list(current_files | additional_files)
-                origin["deps_inlined"] = True
+                if budget.primary_truncated:
+                    # C730-05: the PRIMARY was cut — the parser's provenance
+                    # may name dependency code that is no longer there.
+                    # Unreachable by construction since C730-06 floors the cap
+                    # at the primary's length; retained as the guard that
+                    # holds if `budget_chunks`' primary rule ever changes.
+                    origin["deps_inlined"] = False
+                    origin["files_included"] = []
+                else:
+                    # r2-F2 + C730-05: deps_inlined describes the dependency
+                    # code PRESENT in the assembled code (#721's rule): the
+                    # parser's static inlining survives a budget that kept
+                    # none of the agent's new parts (a marker-only assembly)
+                    origin["deps_inlined"] = bool(kept) or bool(origin.get("deps_inlined"))
+                    if kept:
+                        origin["files_included"] = list(current_files | additional_files)
+                assembled = "".join(text for text, _ in budget.included) + (budget.marker or "")
                 origin["enhanced_length"] = len(assembled)
                 unit["code"]["primary_code"] = assembled
+                if budget.marker:
+                    origin["enhanced_truncated"] = True
                 unit["code"]["primary_origin"] = origin
         except Exception as exc:
             # #614: PRESERVE the completed classification + its usage — the
@@ -848,6 +957,21 @@ def enhance_unit_with_agent(
                   "preserved; the additional code was not inlined",
                   file=sys.stderr)
 
+    # r3-F1: what the consumer actually DELIVERED is stamped on EVERY unit
+    # (0 without an include list, 0 when every read was already present — the
+    # common early-exit shape: the prompt reads the inlined static deps
+    # first — or resolved to nothing, and 0 after an assembly error), so the
+    # stats never count a requested id as delivered context and a stale
+    # value never survives a re-enhance
+    _code = unit.get("code")
+    if isinstance(_code, dict):
+        # C730-04: a malformed non-dict origin failed inside the wrap above
+        # — the stamp is skipped rather than raising outside it
+        _origin = _code.get("primary_origin")
+        if not _origin or isinstance(_origin, dict):
+            _origin = _origin if isinstance(_origin, dict) else {}
+            _origin["functions_inlined"] = len(kept) if result.include_functions and "assembly_error" not in unit["agent_context"] else 0
+            _code["primary_origin"] = _origin
     return unit
 
 
