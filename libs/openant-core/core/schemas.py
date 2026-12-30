@@ -407,6 +407,11 @@ class EnhanceResult:
     # #802: the kept-set delta (``build_resume_delta``'s block) — same
     # shape + present-only semantics as AnalyzeResult's.
     resume_delta: dict | None = None
+    # #724: the checkpoints NOT restored on this resume because the unit's
+    # source body had changed (the units were re-enhanced) — present-only:
+    # 0 serializes without the key (the agentic path's _summary.json
+    # carries the same count as source_changed_not_restored).
+    source_changed_not_restored: int = 0
     # #739: the selection mode a --limit run used, stamped AT THE SLICE
     # SITE over the population the slice actually selected from (the
     # #213 diff-selected subset when diff-mode annotated the dataset) —
@@ -432,6 +437,8 @@ class EnhanceResult:
             result["resume_delta"] = self.resume_delta
         if self.limit_mode:
             result["limit_mode"] = self.limit_mode
+        if self.source_changed_not_restored:
+            result["source_changed_not_restored"] = self.source_changed_not_restored
         return result
 
 
