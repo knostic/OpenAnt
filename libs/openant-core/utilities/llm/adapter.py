@@ -298,9 +298,10 @@ class LLMResponseError(LLMError):
 
     #537: carries the REJECTED reply's usage when the provider supplied it
     (a rejected call the provider billed must not vanish from accounting).
-    Zeroes when the failure predates a usage block (a transport error or
-    a refusal raised before the response parsed) — those are never billed
-    as completions by construction.
+    Zeroes when the failure predates a usage block (a transport error) —
+    never billed as completions by construction. A refusal is NOT that
+    case (#728): the response parsed and the provider billed it, so every
+    adapter's refusal raise carries the usage it read from the response.
 
     Attributes:
         usage_details: #626/F-A1 — the rejected reply's provider DETAIL

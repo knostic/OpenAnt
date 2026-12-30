@@ -754,6 +754,9 @@ def _responses_to_unified(response: Any) -> CompletionResult:
     result raises (mirrors the Chat Completions empty-``choices`` guard).
     """
     status = getattr(response, "status", None)
+    # #728: the usage is read BEFORE the refusal raises below — a refusal is
+    # a parsed response the provider billed, and the raise must carry it
+    usage = getattr(response, "usage", None)
     if status in ("failed", "cancelled"):
         err = getattr(response, "error", None)
         detail = (getattr(err, "message", None) or str(err)) if err is not None else status
@@ -776,7 +779,10 @@ def _responses_to_unified(response: Any) -> CompletionResult:
                       if refusal_text else "")
             raise LLMRefusalError(
                 "OpenAI refused the request (incomplete: content_filter)"
-                f"{detail}"
+                f"{detail}",
+                input_tokens=getattr(usage, "input_tokens", 0) if usage else 0,
+                output_tokens=getattr(usage, "output_tokens", 0) if usage else 0,
+                usage_details=_extract_usage_details_responses(usage),
             )
         elif reason == "max_output_tokens":
             stop_reason = "max_tokens"
@@ -812,7 +818,10 @@ def _responses_to_unified(response: Any) -> CompletionResult:
                     # NOT part of output_text) — surface as a typed error.
                     raise LLMRefusalError(
                         f"OpenAI refused the request "
-                        f"(refusal: {getattr(part, 'refusal', '')!r})"
+                        f"(refusal: {getattr(part, 'refusal', '')!r})",
+                        input_tokens=getattr(usage, "input_tokens", 0) if usage else 0,
+                        output_tokens=getattr(usage, "output_tokens", 0) if usage else 0,
+                        usage_details=_extract_usage_details_responses(usage),
                     )
                 else:
                     _warn_unknown_output_item(f"message.{ptype}")
@@ -852,14 +861,22 @@ def _responses_to_unified(response: Any) -> CompletionResult:
         if status == "incomplete" and reason == "max_output_tokens":
             raise LLMResponseError(
                 f"OpenAI Responses returned no usable content (status={status!r}); "
-                "the request was truncated — reasoning consumed the budget"
+                "the request was truncated — reasoning consumed the budget",
+                # #728 (r2-F4): the reasoning tokens were billed
+                input_tokens=getattr(usage, "input_tokens", 0) if usage else 0,
+                output_tokens=getattr(usage, "output_tokens", 0) if usage else 0,
+                usage_details=_extract_usage_details_responses(usage),
             )
         raise LLMResponseError(
             f"OpenAI Responses returned no usable content (status={status!r}); "
-            "the request may have been filtered"
+            "the request may have been filtered",
+            # #728 (r2-F4): a parsed response the provider billed carries
+            # its usage on the raise (reasoning tokens are billed too)
+            input_tokens=getattr(usage, "input_tokens", 0) if usage else 0,
+            output_tokens=getattr(usage, "output_tokens", 0) if usage else 0,
+            usage_details=_extract_usage_details_responses(usage),
         )
 
-    usage = getattr(response, "usage", None)
     return CompletionResult(
         content=content_blocks,
         input_tokens=getattr(usage, "input_tokens", 0) if usage else 0,
@@ -943,14 +960,24 @@ def _response_to_unified(
     # evidence — the "moderation layer" phrasing sent #212's reporter
     # chasing a route change when the refusals were the model's own
     # safety classifier.
-    if raw_finish == _OPENAI_CONTENT_FILTER_REASON:
-        refusal_text = getattr(getattr(choice, "message", None), "refusal", None)
+    # #728: a populated ``message.refusal`` IS the refusal signal whatever the
+    # finish reason — OpenAI reports a model refusal on a plain ``stop``
+    # finish, and before this that shape fell to the empty-completion
+    # response error below, which the rate limiter retried while "refused
+    # the request" is not retryable. The usage travels on the raise (#537).
+    refusal_text = getattr(getattr(choice, "message", None), "refusal", None)
+    if raw_finish == _OPENAI_CONTENT_FILTER_REASON or refusal_text:
+        _refusal_usage = getattr(response, "usage", None)
         # Redact per the module invariant (see the Responses path).
         detail = (f"; refusal: {redact_secrets(refusal_text)}"
                   if refusal_text else "")
         raise LLMRefusalError(
             f"{adapter} refused the request "
-            f"(finish_reason='content_filter'){detail}"
+            f"(finish_reason={raw_finish!r}){detail}",
+            input_tokens=getattr(_refusal_usage, "prompt_tokens", 0) if _refusal_usage else 0,
+            output_tokens=(getattr(_refusal_usage, "completion_tokens", 0)
+                           if _refusal_usage else 0),
+            usage_details=_extract_usage_details_chat(_refusal_usage),
         )
 
     # An empty completion -- no text AND no tool calls (``message.content`` is
