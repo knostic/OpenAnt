@@ -503,6 +503,7 @@ class StepCheckpoint:
         usage: dict | None = None,
         incomplete: int = 0,
         resume_delta: dict | None = None,
+        not_analyzed: dict | None = None,
     ):
         """Write/overwrite _summary.json in checkpoint dir.
 
@@ -548,6 +549,11 @@ class StepCheckpoint:
             # #802: present-only — the block appears exactly when a prior
             # run's rows fell out of this run's population.
             data["resume_delta"] = resume_delta
+        if not_analyzed:
+            # #718: present-only — the not-analyzed census (the filter/
+            # truncation drops + the error reasons + the no-verdict
+            # count); a fully-analyzed step writes no key.
+            data["not_analyzed"] = not_analyzed
         write_json(filepath, data)
     @staticmethod
     def read_summary(checkpoint_dir: str) -> dict | None:

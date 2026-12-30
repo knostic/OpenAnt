@@ -125,8 +125,15 @@ def test_stage_body_failure_degrades_not_aborts(tmp_path, monkeypatch):
     result, out = _scan(tmp_path, monkeypatch, llm_reach_body=_body)
     assert result is not None, "the scan must COMPLETE (degrade, not abort)"
     report = json.loads((out / "llm-reachability.report.json").read_text())
-    assert report["status"] == "skipped"
+    # #726: the step RAISED and the scan continued — it is a FAILED step,
+    # not a skipped one (the bare skipped list still carries it, with the
+    # "failed" reason beside it, and the scan status follows the failure)
+    assert report["status"] == "error"
+    assert any("Expecting value" in e for e in report["errors"]), report["errors"]
+    assert report["summary"]["failed"] is True and report["summary"]["continued"] is True
     assert "llm-reachability" in result.skipped_steps
+    assert result.skipped_step_reasons["llm-reachability"] == "failed"
+    assert result.scan_status == "error"
 
 
 def test_write_failure_degrades_not_aborts(tmp_path, monkeypatch, capsys):
@@ -261,7 +268,8 @@ def test_refilter_corrupt_call_graph_degrades_not_aborts(tmp_path, monkeypatch):
     assert result is not None, "the scan must COMPLETE (degrade, not abort)"
     assert "llm-reachability" in result.skipped_steps
     report = json.loads((tmp_path / "out" / "llm-reachability.report.json").read_text())
-    assert report["status"] == "skipped"
+    assert report["status"] == "error"   # #726: failed, not skipped
+    assert result.skipped_step_reasons["llm-reachability"] == "failed"
 
 
 def test_units_count_restored_on_stage_failure(tmp_path, monkeypatch):

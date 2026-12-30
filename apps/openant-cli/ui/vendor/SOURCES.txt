@@ -37,213 +37,272 @@
 # sha512 against the registry's dist.integrity and the inner file's
 # sha256 against the committed bytes — never trust the diff's own numbers.
 #
-# marked-18.4.4.min.js (the #872 bump from 18.1.1 — TEN upstream releases; the #332 recipe)
-#   source: https://registry.npmjs.org/marked/-/marked-18.4.4.tgz (lib/marked.umd.js)
-#   npm anchor: registry.npmjs.org/marked/-/marked-18.4.4.tgz
-#   dist.integrity (of the .tgz, not of the inner file): sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA==
-#   sha256: 0ed2fd79984286a663bb6e8f0b049bf0b2013cbc1a8c577c00e219d60903571c
-#   verified: 2026-12-28 — the tarball sha512 was re-derived and MATCHED the
+# marked-18.4.5.min.js (the #914 patch bump from 18.4.4 — ONE upstream release,
+#   but a LARGE one; the #332 recipe)
+#   source: https://registry.npmjs.org/marked/-/marked-18.4.5.tgz (lib/marked.umd.js)
+#   npm anchor: registry.npmjs.org/marked/-/marked-18.4.5.tgz
+#   dist.integrity (of the .tgz, not of the inner file): sha512-iabnNqolmUQPpe52I8bWvcPRrqf7Ytl5pxF1Yq3X0A1/+qiCQG0Oj4Pj63WwLuryY0E/Uc6hr852m0VfmKfjlA==
+#   sha256: f87bccdf9b1d7003932eccc61bf8c1057ffa480122c341ef2daaa6c8c2bc21b3
+#   verified: 2026-12-29 — the tarball sha512 was re-derived and MATCHED the
 #         registry dist.integrity at write time (its sha1 also matched
-#         dist.shasum, 97a2d6697c78b0ce518b27dcbe464f9ca2fb4008); the
+#         dist.shasum, 672a14d977d0d0f31511194e56ab0bf39b1c17f7); the
 #         committed bytes are the tarball's lib/marked.umd.js, verbatim,
-#         67,213 bytes, banner "marked v18.4.4" (the 18.x tarball still
+#         75,312 bytes, banner "marked v18.4.5" (the 18.x tarball still
 #         ships no root .min.js — the -<semver>.min.js NAME is kept for the
 #         version-suffix + notifier conventions; the file IS
-#         upstream-minified). Byte shape unchanged from 18.1.1: LF only,
+#         upstream-minified). Byte shape unchanged from 18.4.4: LF only,
 #         trailing newline present, and the same trailing
 #         sourceMappingURL comment referencing a map the /assets route
 #         never serves (not allowlisted in handleAsset) — cosmetic.
 #         The out-of-band cross-check the LIMITATION note above demands was
 #         ALSO run, both directions: (a) the jsDelivr copy of
-#         marked@18.4.4/lib/marked.umd.js is BYTE-IDENTICAL to the registry
-#         tarball's inner file (same sha256, 67,213 B), and (b) the
-#         SUPERSEDED 18.1.1 blob's sha256 was re-derived from the 18.1.1
+#         marked@18.4.5/lib/marked.umd.js is BYTE-IDENTICAL to the registry
+#         tarball's inner file (same sha256, 75,312 B), and (b) the
+#         SUPERSEDED 18.4.4 blob's sha256 was re-derived from the 18.4.4
 #         registry tarball and MATCHED the record it replaces
-#         (b82b9334…, 47,956 B) — the previous entry was genuine and the
+#         (0ed2fd79…, 67,213 B) — the previous entry was genuine and the
 #         extraction convention is unchanged.
-#         18.4.4 IS 18.4.3, EXACTLY: upstream's own release note says "Fix
-#         release process. This release is the same as v18.4.3", and the
-#         artifacts bear it out — 18.4.3's and 18.4.4's lib/marked.umd.js
-#         are the same length and differ in exactly ONE byte, offset 20, the
-#         banner's patch digit. The behavioural delta below is therefore
-#         18.1.1 -> 18.4.3.
-#         Upstream delta 18.1.1 -> 18.4.4: TEN releases (18.1.2, 18.1.3,
-#         18.2.0, 18.2.1, 18.3.0, 18.4.0, 18.4.1, 18.4.2, 18.4.3, 18.4.4),
-#         ~140 changes, re-derived from the upstream GitHub release notes,
-#         not the renovate body (the #583 review round's standing
-#         correction — the branch body excerpts none of them). This is the
-#         LARGEST vendored-marked jump in this file's history; the bulk is
-#         CommonMark block/inline conformance (lazy continuation, tabs and
-#         tab stops, setext underlines, emphasis flanking rules 9-10, link
-#         reference labels, html-block types 6/7, GFM tables and autolinks)
-#         plus a CLI family entirely off this app's path.
+#         SIZE NOTE, because it looks wrong for a patch bump: +8,099 bytes
+#         (67,213 -> 75,312, +12%). That is real, not a packaging change —
+#         18.4.5 carries 39 bug fixes and 7 performance commits, the
+#         heaviest patch release in this file's history.
+#         Upstream delta 18.4.4 -> 18.4.5: ONE release, 46 named changes,
+#         re-derived from the upstream GitHub release note for v18.4.5
+#         (published 2026-12-29T04:11:49Z), not the renovate body (the #583
+#         review round's standing correction — the branch body excerpts
+#         none of them). The bulk is CommonMark/GFM conformance:
+#         autolink boundaries (#4515, #4516, #4478, #4503, #4456, #4467,
+#         #4484), Unicode-whitespace handling in headings, table cells and
+#         link destinations (#4462, #4415, #4463, #4517, #4512, #4426,
+#         #4435), tabs around link reference definitions and list markers
+#         (#4529, #4419, #4421, #4470), html-block and raw-text boundaries
+#         (#4436, #4473, #4420, #4461, #4526), list/paragraph interruption
+#         (#4500, #4496, #4477, #4411, #4291-class), emphasis and code-span
+#         edges (#4504, #4488, #4446), and parser-context restoration after
+#         nested parses (#4413, #4429). A CLI family (#4460, #4506, #4507,
+#         #4485) and a types-only change (#4513) are entirely off this
+#         app's path — this app embeds the UMD build and never shells the
+#         CLI.
 #         SECURITY-ADJACENT items, named: the COMPLEXITY/DoS class on
-#         attacker-authored markdown is the headline — #4103 (quadratic
-#         scan for unmatched emphasis delimiters, 18.1.3), #4225 (quadratic
-#         time on a long local part before @ in GFM text, 18.3.0), #4274
-#         (quadratic scan on adjacent inline links, 18.3.0), #4377
-#         (quadratic lexing on blockquote lazy continuation lines, 18.4.3);
-#         and the PROTOTYPE-isolation class — #4177 (isolate extension
-#         names from Object.prototype, 18.1.3), #4271 (check own properties
-#         on extensions.renderers in Parser, 18.3.0). This app registers no
-#         extensions and no custom renderers, so the prototype pair is
-#         defense-in-depth here, not a live vector; the complexity fixes DO
-#         land on the live path (both pages parse markdown derived from an
-#         untrusted scanned repo). RAW-MARKUP-adjacent items: #4305 (keep
-#         raw HTML text unescaped after a closerless emphasis or
-#         strikethrough run, 18.4.1), #4370 (end a script/pre/style/
-#         textarea html block at any of their end tags, 18.4.2), #4338
-#         (disallow newlines in html block type 7 closing tags, 18.4.2),
-#         #4240 (accept newline-delimited html block tag names, 18.4.1),
-#         #4202 (continue a block quote paragraph with a lazy line that
-#         starts an html tag, 18.2.1) — these change WHICH spans reach the
-#         sanitizer as markup rather than text, which is exactly why the
-#         differential below carries a shape for each. NO ADVISORY IDS in
-#         any of the ten releases: this is a currency/hygiene bump, not a
-#         claim that a known exploit is closed.
-#         TWO-ORACLE DIFFERENTIAL (18.1.1's committed blob vs these bytes,
-#         out-of-band at write time; jsdom in a vm realm per version; the
-#         vendored dompurify-3.4.17 blob — unmoved by this commit — and the
-#         MD_SANITIZE golden copied VERBATIM from ui/vendor_test.go).
+#         attacker-authored markdown is again the headline — #4511 (avoid
+#         quadratic code span scans after escaped backticks), #4432
+#         (eliminate quadratic backtracking in inline.breaks.text), #4508
+#         (fast-path dispatch and masking guards in Lexer), #4486/#4482
+#         (table cell scanning without whole-row escape processing), #4490
+#         (scan trailing blank lines instead of splitting the whole block),
+#         #4440 (skip encodeURI where it is a no-op). These DO land on the
+#         live path (both pages parse markdown derived from an untrusted
+#         scanned repo). The AUTOLINK-boundary items (#4503, #4516, #4478,
+#         #4456, #4467) change WHICH text becomes a URL and are therefore
+#         sanitizer-relevant, not merely cosmetic — see the differential.
+#         NO ADVISORY IDS in this release: this is a currency/hygiene bump,
+#         not a claim that a known exploit is closed. No prototype-isolation
+#         item this time (18.1.3's #4177 and 18.3.0's #4271 remain the
+#         standing defense-in-depth note; this app registers no extensions
+#         and no custom renderers, and #4459 — keep extensions additive when
+#         Marked.use() receives nullish values — is likewise off this path
+#         because the pages never call Marked.use()).
+#         TWO-ORACLE DIFFERENTIAL (18.4.4's committed blob vs these bytes,
+#         out-of-band at write time; jsdom 27.4.0 in a separate realm per
+#         version; the vendored dompurify-3.5.2 blob — unmoved by this
+#         commit — and the MD_SANITIZE golden copied VERBATIM from
+#         ui/vendor_test.go).
 #         ORACLE 1, the raw marked.parse render of the browser-smoke canary
 #         (testdata/browser-smoke/golden_input.md, every MD_SANITIZE class):
 #         BYTE-IDENTICAL, 1,905 bytes both sides.
 #         ORACLE 2, the pages' REAL pipeline (marked.parse ->
-#         DOMPurify.sanitize -> the innerHTML string) over 107 shapes: the
-#         canary renders BYTE-IDENTICAL, 1,565 bytes both sides —
-#         golden_expected.html does not move on this bump — plus a 106-shape
+#         DOMPurify.sanitize -> the innerHTML string) over 62 shapes: the
+#         canary renders BYTE-IDENTICAL, 1,567 bytes both sides —
+#         golden_expected.html does not move on this bump, and the real
+#         browser confirmed it (TestBrowserSmoke ran for real on this
+#         commit; see VERIFICATION in the commit message) — plus a 61-shape
 #         corpus (22 policy shapes: one per ALLOWED_TAGS/ALLOWED_ATTR class,
 #         one per FORBID floor entry, the javascript:/vbscript:/data:/
 #         protocol-relative/entity-encoded URL families, on*-handler shapes,
 #         and the mXSS families — noscript, annotation-xml, mglyph+style,
 #         table+form, iframe srcdoc, xmp/plaintext, template/slot; plus ONE
-#         SHAPE PER NAMED upstream change across the ten releases, including
-#         every security-adjacent item listed above).
-#         RESULT: 85 of 107 identical, 22 NAMED deltas, each the
-#         corresponding fix's own intended behaviour change — #4128/#4207
-#         (a tab after an html block tag name now opens the block, so the
-#         empty <p></p> wrappers are gone), #4126 (a lazy setext underline
-#         in a list item stays text), #4152 (trailing tabs after a setext
-#         underline are allowed), #4165 (a blank line inside a link
-#         reference definition label no longer forms a definition), #4159/
-#         #4161/#4178 (a lazy line after an html block / table / empty list
-#         item now ends the enclosing block), #4205 (bracket escapes inside
-#         a code span in link text are preserved), #4208 (a tab after the
-#         block quote marker's space is no longer indented code), #4241
-#         (trailing tabs after a closing fence close it), #4270 (a lazy
-#         continuation after a 4-space list marker stays in the item),
-#         #4291 (a zero-padded "01." list interrupts a paragraph), #4247
-#         (unicode whitespace is allowed INSIDE a URI autolink — the one
-#         delta that MOVES A URL: "<https://example.com/\u00a0x>" now forms
-#         href="https://example.com/%C2%A0x"; still the https scheme, still
-#         percent-encoded by the renderer, and the href passes DOMPurify's
-#         URI check at both versions), #4302 (a type-7 html block line
-#         continues list item text), #4312 (no GFM protocol autolink right
-#         after a letter — strictly TIGHTER), #4234 (indented text after a
-#         definition is dedented), #4293 (unicode whitespace inside a GFM
-#         table cell is preserved), #4336 (an empty item plus blank lines
-#         keeps one loose list), #4370 (a </pre> inside a <script> html
-#         block now ends it), #4364 (tabs in a GFM table delimiter row are
-#         allowed, so the table forms), #4409 (leading tabs in fenced code
-#         inside a list item are preserved).
-#         THE EXECUTION-CLASS ASSERTION held on BOTH versions for ALL 107
+#         SHAPE PER NAMED upstream change this render path can express).
+#         RESULT: 51 of 62 identical, 11 NAMED deltas, each the
+#         corresponding fix's own intended behaviour change — #4529 (tabs
+#         around a link reference definition's parts now form the
+#         definition), #4415 (Unicode separators in GFM table cells are
+#         preserved, so the table now forms), #4462 (a Unicode line
+#         separator in an ATX heading no longer demotes it to a paragraph),
+#         #4470 (a tab-only blank line now ends a GFM table), and SEVEN
+#         that CREATE OR MOVE AN href, named individually because a URL
+#         delta is the sanitizer-relevant class: #4516 (a GFM autolink ends
+#         before an unmatched closing bracket — "https://e.com/b]" now
+#         links "https://e.com/b" with the "]" left as text, strictly
+#         TIGHTER than 18.4.4's href="https://e.com/b%5D"), #4467 (an email
+#         autolink with an escaped character links the FULL address —
+#         "<a\.b@e.com>" now yields mailto:a.b@e.com, where 18.4.4 linked
+#         only "b@e.com"), #4456 (leading underscores are preserved —
+#         "_a@e.com" now yields mailto:_a@e.com), #4478 (a
+#         backslash-escaped character in a GFM email autolink domain no
+#         longer suppresses the autolink — "a@e\.com" now links where
+#         18.4.4 emitted plain text), #4463 (Unicode whitespace in a
+#         reference link destination is preserved, forming
+#         href="https://e.com/%C2%A0x" where 18.4.4 formed no definition),
+#         #4517 (angle brackets around a reference destination containing a
+#         Unicode separator are stripped — href="https://e.com/%E2%80%A8x"
+#         replaces 18.4.4's literal href="%3Chttps://e.com/%E2%80%A8x%3E"),
+#         and #4503 (an unclosed inline <a> tag no longer disables autolinks
+#         in later blocks, so a later bare URL now autolinks). EVERY ONE of
+#         those seven stays in the https or mailto scheme, is
+#         percent-encoded by the renderer where needed, and passes
+#         DOMPurify's URI check at BOTH versions; four of the seven are
+#         strictly tighter or strictly more correct, and none introduces a
+#         scheme the policy would have to reject.
+#         THE EXECUTION-CLASS ASSERTION held on BOTH versions for ALL 62
 #         shapes: after the policy, no script/iframe/svg/math/style/form/
 #         img/object/embed/link/base/meta/input/button/textarea/select/
 #         option/picture/source element, no on* attribute, and no
 #         javascript:/vbscript:/data:text/html URL survives — 0 violations,
-#         0 deltas among the 22 policy shapes (the #4305 and #4370
-#         raw-markup shapes included: both render IDENTICALLY post-policy).
+#         0 deltas among the 22 policy shapes.
 #         DOMPurify (unmoved by this commit) remains the content boundary
 #         and the route-scoped nonce CSP is unaffected.
 #         STATED LIMIT, honestly: (1) the corpora above are hand-built shape
-#         corpora — one shape per NAMED upstream change — not a sweep over a
-#         real scan-summary archive; a behaviour change reachable only from
-#         markup no shape above spells would be invisible to them, and ~140
-#         changes cannot each get a shape. (2) The complexity/DoS fixes were
-#         NOT benchmarked here — they are recorded from the upstream notes,
-#         not measured. (3) Oracle 2 runs under jsdom, not a real browser;
-#         the real-browser pass is TestBrowserSmoke (OPENANT_BROWSER_TESTS=1),
-#         which this change does not run.
+#         corpora — one shape per NAMED upstream change this path can
+#         express — not a sweep over a real scan-summary archive; a
+#         behaviour change reachable only from markup no shape above spells
+#         would be invisible to them. Three named changes are recorded as
+#         off-path rather than shaped against (#4460/#4506/#4507/#4485, the
+#         CLI family; #4513, types-only; #4459, Marked.use(), never called
+#         by these pages) — their shapes in the corpus are therefore inert
+#         placeholders that assert only "no change", not the fix itself.
+#         (2) The seven performance/complexity fixes were NOT benchmarked
+#         here — they are recorded from the upstream notes, not measured, so
+#         the +12% size is likewise not shown to buy the claimed speedups.
+#         (3) Oracle 2 runs under jsdom, not a real browser; the
+#         real-browser pass is TestBrowserSmoke, which DID run for this
+#         commit (unlike the #872 entry above, which could not).
 #
-# dompurify-3.4.17.min.js (the #717 patch bump from 3.4.15; the #332 recipe)
-#   source: https://cdn.jsdelivr.net/npm/dompurify@3.4.17/dist/purify.min.js
-#   npm anchor: registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz
-#   dist.integrity (of the .tgz, not of the inner file): sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==
-#   sha256: cd37898f9782adf54820c413191b5691803f0f137c799d6edcfd38523b4c2c31
-#   verified: 2026-10-16 — the tarball sha512 was re-derived and MATCHED the
+# dompurify-3.5.2.min.js (the #897 minor bump from 3.4.17 — FOUR upstream
+#   releases; the #332 recipe)
+#   source: https://cdn.jsdelivr.net/npm/dompurify@3.5.2/dist/purify.min.js
+#   npm anchor: registry.npmjs.org/dompurify/-/dompurify-3.5.2.tgz
+#   dist.integrity (of the .tgz, not of the inner file): sha512-RvrJuC66vrhoj+qX7KJCM8b4831WYkav0NakRZhnAT283CIBYTfl87wAkqO6r9OPKJDoaNcMexNQRIDW94azOg==
+#   sha256: 4393b00a2550753ce7ea2b54034f88d9a0759242af9d28c4315823ee52aaf4f9
+#   verified: 2026-12-29 — the tarball sha512 was re-derived and MATCHED the
 #         registry dist.integrity at write time (its sha1 also matched
-#         dist.shasum, 074bbb24eaa419535ac19ffe7f663104b0e1543d); the
+#         dist.shasum, 073edeb7f76f6d6ad5a3a0c55acfb11efe5cf27e); the
 #         committed bytes are the tarball's dist/purify.min.js, verbatim,
-#         29,828 bytes, banner "DOMPurify 3.4.17". The out-of-band
+#         33,266 bytes, banner "DOMPurify 3.5.2". The out-of-band
 #         cross-check the LIMITATION note above demands was ALSO run: the
-#         jsDelivr copy of dompurify@3.4.17/dist/purify.min.js is
+#         jsDelivr copy of dompurify@3.5.2/dist/purify.min.js is
 #         BYTE-IDENTICAL to the registry tarball's inner file (same sha256),
-#         and the SUPERSEDED 3.4.15 blob's own sha256 was re-derived from the
-#         3.4.15 registry tarball and matched the record it is replacing
-#         (f263b053…, 29,369 B) — i.e. the previous entry was genuine and the
-#         extraction convention is unchanged. Two cosmetic byte-shape
-#         differences from 3.4.15, kept verbatim for fidelity: the file no
-#         longer ends in a newline, and a `;` precedes the trailing
-#         sourceMappingURL comment (3.4.16 migrated the build from rollup to
-#         rolldown — a MINIFIER change, not a source change). The
-#         sourceMappingURL still references a map the /assets route never
-#         serves (not allowlisted in handleAsset) — cosmetic.
-#         Upstream delta 3.4.15 -> 3.4.17: TWELVE changes across TWO releases
-#         (re-derived from the upstream GitHub release notes, not the
-#         renovate body — the #583 review round's standing correction).
-#         3.4.16 (2026-09-23): IN_PLACE node removal with hooks; IN_PLACE
-#         sanitization with raw-text roots; ESM default exports landing in
-#         CommonJS declarations; the rollup -> rolldown build migration
-#         (performance); dependency bumps.
-#         3.4.17 (2026-10-12): IN_PLACE + SAFE_FOR_TEMPLATES + shadow roots;
-#         IN_PLACE handling of nodes that hooks or custom elements touch
-#         during sanitization; the SMIL `attributeName` guard in XHTML mode;
-#         hardening of smaller edge cases (namespaces, literal-text
-#         elements, `isValidAttribute()`); a purify-edge compatibility test
-#         runner; an IN_PLACE README risk note; dependency bumps.
-#         NO ADVISORY IDS in either release — this is a currency/hygiene bump
-#         of the sole sanitizer, not a claim that a known exploit is closed.
+#         and the SUPERSEDED 3.4.17 blob's own sha256 was re-derived from the
+#         3.4.17 registry tarball and matched the record it is replacing
+#         (cd37898f…, 29,828 B; that tarball's sha512 and sha1 also still
+#         match the superseded entry's recorded numbers) — i.e. the previous
+#         entry was genuine and the extraction convention is unchanged. Byte
+#         shape is unchanged from 3.4.17: still no trailing newline, still a
+#         `;` before the sourceMappingURL comment, and that map is still
+#         referenced but never served (handleAsset does not allowlist it) —
+#         cosmetic. 0 `new Function(` and 0 bare `eval(` shapes, same as
+#         3.4.17 (the no-unsafe-eval property the CSP relies on).
+#         WHY THIS BUMP IS NOT A RENOVATE RENAME: the #897 renovate branch
+#         moved every REFERENCE to 3.5.2 (embed.go, both pages, handleAsset,
+#         the pin table) but vendored no blob and carried 3.4.17's sha256
+#         forward under the new name — go:embed then failed to resolve the
+#         pattern and all four CI legs died at `go vet`. This commit vendors
+#         the real bytes and re-derives the pin.
+#         Upstream delta 3.4.17 -> 3.5.2: FOUR releases (re-derived from the
+#         upstream GitHub release notes, not the renovate body — the #583
+#         review round's standing correction). 3.4.18 (2026-11-14): a
+#         SAFE_FOR_TEMPLATES bypass where the final scrub cut through tags;
+#         a direct property read in the clobbering check; several entries
+#         removed from the SVG tag allow-list that are attributes, not
+#         elements (strictly TIGHTER); a USE_PROFILES + ALLOWED_TAGS/ATTR
+#         console warning; a hook-widened allow-list carrying over when a
+#         hook's config object was handed back to sanitize(); dead-code
+#         removal; closed-shadow-root content documented as unsanitizable.
+#         3.5.0 (2026-11-22, the security release — "no further 3.4.x"): a
+#         further SAFE_FOR_TEMPLATES bypass via nested tags reassembling
+#         expressions on reparse; several DOM-input routes past
+#         SAFE_FOR_TEMPLATES (entity-encoded text in a style inside a
+#         textarea/title, text in a void element's children, NUL splitting a
+#         marker, comments ending early on reparse); IN_PLACE fail-closed
+#         gaps (rejected root neutralized inside open shadow roots, no text/
+#         comment left behind, a hook-reinserted node re-sanitized, a
+#         re-insertion loop now fails closed); CUSTOM_ELEMENT_HANDLING
+#         skipping the namespace check; an attribute-loop crash when an
+#         uponSanitizeAttribute hook removed several attributes; a sanitize()
+#         call from inside a hook replacing the outer call's config;
+#         IN_PLACE clobbering hardening; RETURN_DOM typing.
+#         3.5.1 (2026-12-02): WHOLE_DOCUMENT dropping a text+comment body;
+#         sanitize() throwing for body/html DOM input with a forbidden root;
+#         WHOLE_DOCUMENT throwing for string input when html is forbidden;
+#         RETURN_DOM/RETURN_DOM_FRAGMENT nullable typing; <selectedcontent>
+#         IN_PLACE hardening. 3.5.2 (2026-12-20): a SAFE_FOR_TEMPLATES bypass
+#         where table content joined text fragments; FORCE_BODY dropping
+#         <head> under WHOLE_DOCUMENT and removing a body node's first child;
+#         nested shadow roots sanitized repeatedly instead of once;
+#         <selectedcontent> hardening; hardening against a clobbered
+#         document.currentScript influencing the Trusted Types policy name;
+#         the IN_PLACE machinery moved to its own module; the coverage bundle
+#         dropped from dist. NO CVE/ADVISORY IDS in any of the four releases
+#         — 3.5.0 is labelled a security release by upstream but names no
+#         advisory; this remains a currency/hygiene bump of the sole
+#         sanitizer, not a claim that a known exploit is closed.
 #         REACH, stated honestly: this app calls `DOMPurify.sanitize(string,
-#         MD_SANITIZE)` and assigns the returned STRING to innerHTML. It sets
-#         no IN_PLACE, no SAFE_FOR_TEMPLATES, no RETURN_DOM*, no hooks, no
-#         setConfig, and touches no shadow root (grep-verified across all
-#         four embedded pages), and the pages are HTML, never XHTML — so the
-#         IN_PLACE family (most of both releases) and the XHTML-mode SMIL
-#         guard are OFF THIS APP'S PATH. The on-path items are the 3.4.17
-#         namespace / literal-text-element / isValidAttribute hardening.
-#         SANITIZE DIFFERENTIAL (the two-oracle sweep #583's review round
-#         declared OWED and #678's narrower one-shape corpus did not pay —
-#         run here, out-of-band, jsdom in a vm realm per version, the
-#         MD_SANITIZE golden copied verbatim from ui/vendor_test.go):
-#         ORACLE 1, 50 raw shapes (one per ALLOWED_TAGS/ALLOWED_ATTR class,
-#         one per FORBID floor entry, the javascript:/data:/vbscript:/
+#         MD_SANITIZE)` and assigns the returned STRING to innerHTML. Across
+#         all four embedded pages (grep-verified at write time) it sets no
+#         IN_PLACE, no SAFE_FOR_TEMPLATES, no RETURN_DOM*, no WHOLE_DOCUMENT,
+#         no FORCE_BODY, no TRUSTED_TYPES_POLICY, no CUSTOM_ELEMENT_HANDLING,
+#         no USE_PROFILES, no hooks (addHook), no setConfig/clearConfig, and
+#         touches no shadow root (attachShadow/shadowRoot absent); the pages
+#         are HTML, never XHTML, and the only sanitize call sites are
+#         summary.html:67 and disclosure.html:73. That puts the LARGE
+#         MAJORITY of all four releases — the whole SAFE_FOR_TEMPLATES
+#         family, the whole IN_PLACE family, the shadow-root, custom-element,
+#         hook, WHOLE_DOCUMENT, FORCE_BODY and Trusted-Types items — OFF THIS
+#         APP'S PATH. The on-path items are: 3.4.18's SVG allow-list
+#         tightening and its clobbering-check direct-property-read fix, and
+#         3.5.2's ADD_TAGS/ADD_ATTR function-call change (vacuous here: the
+#         policy sets neither key).
+#         SANITIZE DIFFERENTIAL (3.4.17's committed blob vs these bytes,
+#         out-of-band at write time; jsdom 31.3.0, one window realm per
+#         version, the vendored marked-18.4.4 blob — unmoved by this commit —
+#         and the MD_SANITIZE golden copied VERBATIM from ui/vendor_test.go).
+#         61 SHAPES over the pages' REAL pipeline (marked.parse ->
+#         DOMPurify.sanitize -> the innerHTML string): the browser-smoke
+#         canary (testdata/browser-smoke/golden_input.md, every MD_SANITIZE
+#         class); 20 FORBID-floor shapes, one per FORBID_TAGS entry; 15
+#         policy/URL/mXSS shapes (javascript:/vbscript:/data:text\/html/
 #         protocol-relative/entity-encoded URL families, on*-handler shapes,
-#         the mXSS families named by the release notes — noscript, svg
-#         foreignObject, mglyph+style, table+form, annotation-xml — the
-#         literal-text elements — textarea, title, xmp, plaintext, iframe
-#         srcdoc — the SMIL attributeName/animate/xlink namespace shapes,
-#         custom elements, template, slot, and the SAFE_FOR_TEMPLATES
-#         mustache/ERB expression shapes): 50 of 50 BYTE-IDENTICAL, 0 deltas.
-#         The execution-class assertion held on BOTH versions for all 50: no
-#         script/iframe/svg/math/style/form/img/object/embed/link/base/meta
-#         element, no on* attribute, and no javascript:/vbscript: URL
-#         survives the policy at either version.
-#         ORACLE 2, the pages' REAL pipeline (marked.parse -> sanitize ->
-#         the innerHTML string): the browser-smoke canary
-#         testdata/browser-smoke/golden_input.md renders BYTE-IDENTICAL,
-#         1,565 bytes both sides — golden_expected.html does not move on this
-#         bump — plus a 10-shape markdown corpus (raw-html script/img, GFM
-#         autolink, javascript: link, table, code fence, an html block whose
-#         attribute value contains '>', numeric character references, nested
-#         blockquote+list, heading attr): 10 of 10 identical, 0 deltas.
-#         PROTOTYPE-POLLUTION re-verification (the defense-in-depth claim
-#         ui/vendor_test.go records): polluting Object.prototype with
-#         ADD_TAGS / ALLOWED_TAGS / ALLOW_UNKNOWN_PROTOCOLS inside the
-#         sanitizer's own realm leaves the output byte-identical at BOTH
-#         3.4.15 and 3.4.17 — the config reader still ignores inherited keys.
-#         STATED LIMIT, honestly: the corpora above are hand-built shape
-#         corpora, not a sweep over a real scan-summary archive; a behaviour
-#         change reachable only from markup no shape above spells would be
-#         invisible to it. What the differential DOES establish is that every
-#         policy class this app pins, every family the two releases' own
-#         notes name, and the live golden render are unmoved.
+#         and the mXSS families — noscript, annotation-xml, mglyph+style,
+#         table+form, iframe srcdoc, xmp/plaintext, template/slot); and ONE
+#         SHAPE PER NAMED upstream change across the four releases, including
+#         every security item listed above.
+#         RESULT: 61 of 61 BYTE-IDENTICAL — zero deltas. golden_expected.html
+#         does not move on this bump: the canary renders to the same 1,567
+#         bytes at both versions, byte-equal to the committed golden (which
+#         differs only by its trailing newline). THE EXECUTION-CLASS
+#         ASSERTION held on BOTH versions for ALL 61 shapes: after the
+#         policy, no script/iframe/svg/math/style/form/img/object/embed/link/
+#         base/meta/input/button/textarea/select/option/picture/source
+#         element, no on* attribute, and no javascript:/vbscript:/
+#         data:text\/html URL survives — 0 violations either side.
+#         PROTOTYPE-POLLUTION re-verification (the defense-in-depth note
+#         ui/vendor_test.go records, re-run as that note's own "re-verify on
+#         any bump" clause requires): polluting Object.prototype with
+#         ADD_TAGS / ALLOWED_TAGS / ALLOW_UNKNOWN_PROTOCOLS / ADD_ATTR inside
+#         the sanitizer's own realm leaves the output byte-identical at BOTH
+#         3.4.17 and 3.5.2 — the config reader still ignores inherited keys,
+#         which 3.5.2's ADD_TAGS/ADD_ATTR change does not disturb.
+#         DOMPurify (as a component) remains the content boundary and the
+#         route-scoped nonce CSP is unaffected.
+#         STATED LIMITS, honestly: (1) the corpus above is a hand-built shape
+#         corpus — one shape per NAMED upstream change — not a sweep over a
+#         real scan-summary archive; a behaviour change reachable only from
+#         markup no shape spells would be invisible to it. (2) Most of the
+#         named changes are reached only through config keys this app never
+#         sets, so their shapes exercise the DEFAULT path, not the fixed
+#         path — the differential proves the default path did not move, NOT
+#         that the fixes work. (3) No performance/DoS benchmarking was done.
+#         (4) The differential runs under jsdom, not a real browser; the
+#         real-browser pass is TestBrowserSmoke (OPENANT_BROWSER_TESTS=1),
+#         which did NOT run locally for this commit (no playwright/chromium
+#         in the authoring environment) — CI's "Browser CSP smoke + golden
+#         render" job is the first real-browser execution of these bytes.

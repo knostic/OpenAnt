@@ -23,6 +23,8 @@ from typing import Any, Dict
 import sys
 from pathlib import Path
 
+from core.scan_census import (census_from_step_summary,
+                             format_census_human)
 from core.schemas import (
     ScanResult, AnalysisMetrics, StepReport, verify_step_summary,
     dynamic_test_step_summary,
@@ -166,9 +168,18 @@ def aggregate_reachability_telemetry(per_lang: dict) -> dict:
     # not measure the baseline (keep-all/none) contributes nothing —
     # never a fabricated 0.
     _measured_languages = 0
+    _guard_sum: Dict[str, int] = {}   # #722: the orphan guard's counters, summed
     for record in per_lang.values():
         if not isinstance(record, dict):
             continue
+        og = record.get("orphan_guard")
+        if isinstance(og, dict):
+            for key in ("would_prune_units", "orphan_roots", "retained_units",
+                        "pruned_after_guard"):
+                v = og.get(key)
+                if isinstance(v, int) and not isinstance(v, bool):
+                    _guard_sum[key] = _guard_sum.get(key, 0) + v
+            _guard_sum["languages"] = _guard_sum.get("languages", 0) + 1
         for key in ("pruned_orphan_count", "pruned_in_dead_cluster_count",
                     "structural_reachable_units", "units_newly_reachable"):
             v = record.get(key)
@@ -221,6 +232,10 @@ def aggregate_reachability_telemetry(per_lang: dict) -> dict:
     ]
     if advisories:
         out["orphan_advisory"] = "; ".join(advisories)
+    # #722: the guard's decision reaches the scan-wide aggregate (summed
+    # across the languages that fired; absent when none did).
+    if _guard_sum:
+        out["orphan_guard"] = _guard_sum
     return out
 
 def same_model_verification_note(analyze_binding, verify_binding) -> str | None:
@@ -668,14 +683,12 @@ def scan_repository(
                     print(f"  WARNING: App context generation failed: {e}",
                           file=sys.stderr)
                     print("  Continuing without app context.", file=sys.stderr)
-                    ctx.status = "skipped"
-                    ctx.summary = {"skipped": True, "reason": str(e)}
                     # Record the crash like the enhance/verify/dynamic-test
                     # handlers do — otherwise the degraded scan (default threat
                     # model) is absent from result.skipped_steps / scan.report.json
                     # / pipeline_output.json and the summary claims "No steps were
                     # skipped" (only the per-step report + stderr carried it).
-                    _record_skip(result, "app-context", "failed")
+                    _record_step_failure(ctx, result, "app-context", e)
 
         collected_step_reports.append(_load_step_report(output_dir, "app-context"))
     elif generate_context:
@@ -736,12 +749,10 @@ def scan_repository(
                 # body wrap catches everything else (corrupt call_graph.json in
                 # the re-filter, failed writes) and degrades the same way.
                 print(f"  WARNING: failed to load dataset: {exc}", file=sys.stderr)
-                ctx.status = "skipped"
-                ctx.summary = {"skipped": True, "reason": str(exc)}
                 # Record the crash so the degraded reachability pass (no
                 # LLM-promoted entry points -> potential missed vulns) is
                 # visible in the artifacts, not only on CI-discarded stderr.
-                _record_skip(result, "llm-reachability", "failed")
+                _record_step_failure(ctx, result, "llm-reachability", exc)
                 dataset = None
 
             # #268: guard the WHOLE stage body (the pattern enhance/verify
@@ -1238,12 +1249,10 @@ def scan_repository(
                     f"  WARNING: LLM reachability stage failed: {exc}",
                     file=sys.stderr,
                 )
-                ctx.status = "skipped"
-                ctx.summary = {"skipped": True, "reason": str(exc),
-                               "dataset_persisted": dataset_persisted}
                 # Record the crash so the degraded reachability pass is
                 # visible in the artifacts, matching the dataset-read guard.
-                _record_skip(result, "llm-reachability", "failed")
+                _record_step_failure(ctx, result, "llm-reachability", exc,
+                                     dataset_persisted=dataset_persisted)
 
         collected_step_reports.append(
             _load_step_report(output_dir, "llm-reachability")
@@ -1337,9 +1346,7 @@ def scan_repository(
             except Exception as e:
                 print(f"  WARNING: Enhancement failed: {e}", file=sys.stderr)
                 print("  Continuing with the un-enhanced dataset.", file=sys.stderr)
-                ctx.status = "skipped"
-                ctx.summary = {"skipped": True, "reason": str(e)}
-                _record_skip(result, "enhance", "failed")
+                _record_step_failure(ctx, result, "enhance", e)
 
         collected_step_reports.append(_load_step_report(output_dir, "enhance"))
     else:
@@ -1374,7 +1381,17 @@ def scan_repository(
             backoff_seconds=backoff_seconds,
         )
 
-        ctx.summary = {
+        # #718: the not-analyzed census rides the step summary (the
+        # step report JSON is what the Go HTML rows and the SARIF
+        # invocations read; PRESENT-ONLY — a fully-analyzed scan's
+        # summary stays byte-identical, the #602 contract)
+        # getattr: 13 existing test files stub run_analysis with
+        # duck-typed results that predate the field (the r1-F1 catch: the
+        # raw read broke 40 tests); the scanner's own convention for
+        # optional result fields
+        _na = getattr(analyze_result, "not_analyzed", None)
+        ctx.summary = {"not_analyzed": _na} if _na else {}
+        ctx.summary.update({
             "total_units": analyze_result.metrics.total,
             "analyzed": analyze_result.metrics.total - analyze_result.metrics.errors,
             # #285 (wave catch): the flat error_count the step-status
@@ -1390,7 +1407,7 @@ def scan_repository(
                 "safe": analyze_result.metrics.safe,
                 "errors": analyze_result.metrics.errors,
             },
-        }
+        })
         ctx.outputs = {"results_path": analyze_result.results_path}
 
     result.results_path = analyze_result.results_path
@@ -1475,7 +1492,6 @@ def scan_repository(
                     "verified_results_path": verify_result.verified_results_path,
                 }
 
-                result.verified_results_path = verify_result.verified_results_path
                 active_results_path = verify_result.verified_results_path
                 attacker_model = getattr(verify_result, "attacker_model", None)
 
@@ -1494,12 +1510,14 @@ def scan_repository(
                 # awaiting manual review. Errors stay in the ``errors`` bucket.
                 result.metrics = _post_verify_metrics(
                     analyze_result.metrics, verify_result)
+                # #726 (r3-F2): the stage label's producer is set WITH the
+                # metrics it describes — never before them (an exception in
+                # between would label analyze-stage counts as post-verify)
+                result.verified_results_path = verify_result.verified_results_path
             except Exception as e:
                 print(f"  WARNING: Verification failed: {e}", file=sys.stderr)
                 print("  Continuing with unverified Stage 1 results.", file=sys.stderr)
-                ctx.status = "skipped"
-                ctx.summary = {"skipped": True, "reason": str(e)}
-                _record_skip(result, "verify", "failed")
+                _record_step_failure(ctx, result, "verify", e)
 
         collected_step_reports.append(_load_step_report(output_dir, "verify"))
     elif verify and not has_findings:
@@ -1677,9 +1695,7 @@ def scan_repository(
             except Exception as e:
                 print(f"  WARNING: Dynamic test failed: {e}", file=sys.stderr)
                 print("  Continuing without dynamic-test results.", file=sys.stderr)
-                ctx.status = "skipped"
-                ctx.summary = {"skipped": True, "reason": str(e)}
-                _record_skip(result, "dynamic-test", "failed")
+                _record_step_failure(ctx, result, "dynamic-test", e)
                 # #799: the failed attempt is the ONE skip class the Step-6
                 # build could not know — REBUILD the output through the same
                 # closure so this late skip reaches the file the human
@@ -1827,13 +1843,76 @@ def _record_skip(result: ScanResult, step: str, reason: str) -> None:
     result.skipped_step_reasons[step] = reason
 
 
+def _vulnerable_counts(pipeline_output_path: str) -> dict | None:
+    """#726: the confirmed-finding count before and after the report step's
+    dedup, cross-referenced.
+
+    All three numbers come from the report step's ``pipeline_output.json``
+    ``results`` block (``vulnerable_before_dedup`` / ``vulnerable`` /
+    ``deduplicated``) — one population. None when that artifact is missing,
+    unreadable, or lacks any of the keys (``--no-report``, a foreign or
+    older file) — the key stays absent; nothing is inferred.
+    """
+    try:
+        po = read_json(pipeline_output_path)
+    except Exception:
+        return None
+    results = po.get("results") if isinstance(po, dict) else None
+    if not isinstance(results, dict):
+        return None
+    # ONE population: the report step's confirmed findings before and after
+    # the caller/callee dedup, with its own recorded delta. The analyze-stage
+    # ``metrics.vulnerable`` is a different population (vulnerable-only,
+    # pre-verify — #423) and is never mixed in here; a missing key omits the
+    # whole block rather than inventing a delta (the #605 class).
+    try:
+        triple = {"pre_dedup": results["vulnerable_before_dedup"],
+                  "post_dedup": results["vulnerable"],
+                  "deduplicated": results["deduplicated"]}
+    except KeyError:
+        return None
+    # #726 (r2-F5): typed values only — a foreign file's strings are not
+    # counts and are never re-emitted as such
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in triple.values()):
+        return None
+    return triple
+
+
+def _record_step_failure(ctx, result: ScanResult, step: str, exc: BaseException,
+                        **summary_extra) -> None:
+    """#726: a step that RAISED and whose failure the scan survived.
+
+    Before #726 every such step was written as ``status: "skipped"`` with
+    ``summary: {"skipped": True, "reason": ...}`` — so a hard failure read
+    as a skip: the per-step file said skipped, the aggregate ranked it one
+    tier below ``partial`` (a skip outranks only success), and the scan
+    status followed. The step did not skip — it failed and the scan
+    continued — so the step report now reads ``error`` (the status
+    ``step_context`` itself assigns to a propagating exception), carries the
+    failure in its ``errors`` (the aggregate's error list names it) and in
+    its summary (``failed`` / ``continued`` / ``reason``). The bare
+    ``skipped_steps`` list still receives the step (the flat list the human
+    summary and telemetry read) with the ``failed`` reason beside it.
+    """
+    ctx.status = "error"
+    ctx.errors.append(str(exc))
+    ctx.summary = {"failed": True, "continued": True, "reason": str(exc),
+                   **summary_extra}
+    _record_skip(result, step, "failed")
+
+
 def _load_step_report(output_dir: str, step: str) -> dict:
     """Load a step report JSON from disk. Returns empty dict on failure."""
     path = os.path.join(output_dir, f"{step}.report.json")
     try:
-        return read_json(path)
+        parsed = read_json(path)
     except Exception:
         return {"step": step, "status": "unknown"}
+    # #726 (r2-F4): a readable file that is not an object (a truncated
+    # list, a bare string, null) is no step report either
+    if not isinstance(parsed, dict):
+        return {"step": step, "status": "unknown"}
+    return parsed
 
 
 def _read_app_type(app_context_path: str) -> str | None:
@@ -2188,6 +2267,20 @@ def _write_scan_report(
     the per-step reports that carry the key (the parse step's, the
     app-context step's, the enhance step's).
     """
+    # #726 (r2-F4): a report that is not an object at all is the unknown
+    # marker — never a crash in the aggregate, and named so the operator
+    # can find the file
+    def _normalized(i: int, sr) -> dict:
+        if not isinstance(sr, dict):
+            return {"step": f"<unreadable #{i}>", "status": "unknown"}
+        # (r3-F1) an object without a usable step name is named here too, so
+        # every list built below (steps_unknown especially) holds strings
+        if not isinstance(sr.get("step"), str) or not sr.get("step"):
+            sr = dict(sr)
+            sr["step"] = f"<unnamed #{i}>"
+        return sr
+
+    step_reports = [_normalized(i, sr) for i, sr in enumerate(step_reports)]
     total_cost = sum(sr.get("cost_usd", 0) for sr in step_reports)
     total_duration = sum(sr.get("duration_seconds", 0) for sr in step_reports)
     # #285: aggregate the per-step status and errors — the scan report must
@@ -2197,12 +2290,41 @@ def _write_scan_report(
     # the aggregate scan status fed to the envelope stayed green.
     _STATUS_RANK = {"success": 0, "skipped": 1, "partial": 2, "error": 3,
                     "interrupted": 4}
+    # #726: a step report that is MISSING (``_load_step_report``'s
+    # "unknown") or that carries no status key used to rank 0 — the same
+    # tier as success — so absent evidence read as a clean scan. It now
+    # ranks with the failure class: a step that ran but left no readable
+    # report is a failure of the evidence, never a success. (A report
+    # written by step_context always carries a status; only a missing or
+    # corrupt file reaches this branch.)
+    _STATUS_RANK["unknown"] = _STATUS_RANK["error"]
+    def _report_status(sr: dict) -> str:
+        # the status as the fold reads it: a missing key (or a report that is
+        # not an object at all) reads "unknown"
+        if not isinstance(sr, dict):
+            return "unknown"
+        return str(sr.get("status") or "unknown").lower()
+
+    def _status_is_unknown(sr: dict) -> bool:
+        # missing, status-less, or outside the vocabulary (a corrupt or
+        # foreign file): the evidence is not interpretable
+        _s = _report_status(sr)
+        return _s == "unknown" or _s not in _STATUS_RANK
+
     _worst_status = "success"
     for sr in step_reports:
-        _st = str(sr.get("status", "success") or "success").lower()
-        if _STATUS_RANK.get(_st, 0) > _STATUS_RANK.get(_worst_status, 0):
+        _st = _report_status(sr)
+        # The aggregate's vocabulary stays CLOSED and the fold monotonic:
+        # an uninterpretable step report ranks at the failure tier AND is
+        # adopted as "error" — never as the raw string (which would rank 0
+        # on the next comparison and let a later "skipped" overwrite it).
+        # steps_unknown below names these steps.
+        if _status_is_unknown(sr):
+            _st = "error"
+        if _STATUS_RANK[_st] > _STATUS_RANK.get(_worst_status, 0):
             _worst_status = _st
-    _all_errors = [e for sr in step_reports for e in sr.get("errors", [])]
+    _all_errors = [e for sr in step_reports if isinstance(sr, dict)
+                   for e in (sr.get("errors") if isinstance(sr.get("errors"), list) else [])]
     # #742: the per-step incomplete counts (step summaries carrying
     # ``incomplete_count > 0``), for the present-only ``steps_incomplete``
     # surfacing beside the aggregate status below — the same well-typed
@@ -2212,6 +2334,16 @@ def _write_scan_report(
         _ic = (_sr.get("summary") or {}).get("incomplete_count")
         if isinstance(_ic, int) and _ic > 0:
             _steps_incomplete[str(_sr.get("step"))] = _ic
+    # #718 (the r1-F7 catch): the not-analyzed census for the AGGREGATE —
+    # the analyze step report's own census (the merged shape: the
+    # enhance-side inherited drops + the analyzer's own), validated by the
+    # reader so a hostile step summary never fabricates a count.
+    # Present-only: a fully-analyzed scan's scan.report.json stays
+    # byte-identical.
+    _scan_census = {}
+    for _sr in step_reports:
+        if str(_sr.get("step")) == "analyze":
+            _scan_census = census_from_step_summary(_sr.get("summary") or {})
     total_input = sum(
         sr.get("token_usage", {}).get("input_tokens", 0) for sr in step_reports
     )
@@ -2244,6 +2376,11 @@ def _write_scan_report(
     # envelope and downstream consumers see the degraded scan.
     result.scan_status = _worst_status
     result.scan_errors = _all_errors
+    # #726: the vulnerable count at both stages (the cross-reference rides
+    # the scan report summary and the envelope; present-only)
+    _counts = _vulnerable_counts(result.pipeline_output_path or os.path.join(output_dir, "pipeline_output.json"))
+    result.vulnerable_counts = _counts
+    result.steps_unknown = [sr.get("step") for sr in step_reports if _status_is_unknown(sr)]
     scan_report = StepReport(
         step="scan",
         status=_worst_status,
@@ -2252,11 +2389,38 @@ def _write_scan_report(
             "units_count": result.units_count,
             "language": result.language,
             "metrics": result.metrics.to_dict(),
-            "steps_completed": [sr.get("step") for sr in step_reports],
+            # #726: a step counts as COMPLETED only when its own report
+            # says so (success or partial). Before, every step report was
+            # listed here — including the skipped and the failed ones the
+            # scan continued past — so a skipped app-context step appeared
+            # in both steps_completed and steps_skipped. A skipped or
+            # failed step now appears in steps_skipped only (with its
+            # reason beside it); an unknown (missing report) step appears
+            # in neither list and is named in steps_unknown.
+            "steps_completed": [sr.get("step") for sr in step_reports
+                                if _report_status(sr) in ("success", "partial")],
             "steps_skipped": result.skipped_steps,
             # ADDITIVE / non-breaking: disambiguated skip cause per step.
             # `steps_skipped` above stays a flat bare list (consumers read it).
             "steps_skipped_reasons": result.skipped_step_reasons,
+            # #726: the steps whose report is missing, unreadable or carries
+            # no recognized status (present-only — a scan with every report
+            # on disk carries no key)
+            **({"steps_unknown": [sr.get("step") for sr in step_reports if _status_is_unknown(sr)]}
+               if any(_status_is_unknown(sr) for sr in step_reports) else {}),
+            # #726: the stage of the vulnerable count. summary.metrics is the
+            # analyze-stage count BEFORE the report step's caller/callee
+            # dedup; the post-dedup finding count lives in pipeline_output.json
+            # (results.vulnerable, with results.vulnerable_before_dedup and
+            # results.deduplicated). A reader of the envelope's metrics now
+            # sees which number it holds and where the other one is.
+            # #726: ONE producer for the stage label (ScanResult.metrics_stage) —
+            # derived from the run: after a completed verify, metrics holds the
+            # Stage-2 confirmed counts, not the analyze-stage verdicts
+            "metrics_stage": result.metrics_stage()[0],
+            "vulnerable_count_stage": result.metrics_stage()[1],
+            **({"vulnerable_counts": _counts}
+               if _counts else {}),
             # #742: WHAT was incomplete, next to the degraded status — a
             # step whose summary carried ``incomplete_count > 0`` (the
             # enhancer's iteration-limit discard class, #730) surfaces its
@@ -2267,6 +2431,10 @@ def _write_scan_report(
             # for every consumer of the dict.
             **({"steps_incomplete": _steps_incomplete}
                if _steps_incomplete else {}),
+            # #718: the not-analyzed census on the aggregate (present-only)
+            **({"not_analyzed": _scan_census}
+               if _scan_census
+               else {}),
             # Multi-language coverage + which path supplied the security model.
             # Previously omitted here, so a merged/degraded scan and a
             # single-language clean one produced indistinguishable reports.
@@ -2438,6 +2606,23 @@ def _print_summary(result: ScanResult) -> None:
     print("SCAN COMPLETE", file=sys.stderr)
     print("=" * 60, file=sys.stderr)
     print(f"  Units analyzed: {result.metrics.total}", file=sys.stderr)
+    # #718 B1 (the PR#890 review catch): the not-analyzed census rides the
+    # line it qualifies. "Units analyzed: N" alone made a scan that dropped
+    # units (the diff filter, --limit truncation, the per-reason error
+    # buckets) read IDENTICAL to a scan of N units analyzed in full — the
+    # issue's own falsifier, on the surface it names first ("the scan
+    # status"). The counts are the ANALYZE step report's own census, read
+    # back through the validating reader (a hostile/hand-edited step
+    # summary never fabricates a count), and the wording is the human
+    # summary's. PRESENT-ONLY: a fully-analyzed scan prints no line, so a
+    # clean run's terminal output stays byte-identical (the #602 contract).
+    _census = {}
+    for _sr in (result.step_reports or []):
+        if isinstance(_sr, dict) and str(_sr.get("step")) == "analyze":
+            _census = census_from_step_summary(_sr.get("summary") or {})
+    _census_line = format_census_human(_census)
+    if _census_line:
+        print(f"  Not analyzed:   {_census_line}", file=sys.stderr)
     print(f"  Vulnerable:     {result.metrics.vulnerable}", file=sys.stderr)
     print(f"  Bypassable:     {result.metrics.bypassable}", file=sys.stderr)
     print(f"  Protected:      {result.metrics.protected}", file=sys.stderr)
@@ -2468,7 +2653,17 @@ def _print_summary(result: ScanResult) -> None:
           f"{cost_marker(result.usage)}", file=sys.stderr)
     print(f"  Output:         {result.output_dir}", file=sys.stderr)
     if result.skipped_steps:
-        print(f"  Skipped:        {', '.join(result.skipped_steps)}", file=sys.stderr)
+        # #726: the reason rides every skipped entry — a step that FAILED
+        # and was continued past must not read as an opt-out skip
+        _labelled = [f"{s_} ({result.skipped_step_reasons.get(s_, 'skipped')})"
+                     if result.skipped_step_reasons.get(s_, "skipped") != "not_requested" else s_
+                     for s_ in result.skipped_steps]
+        print(f"  Skipped:        {', '.join(_labelled)}", file=sys.stderr)
+    if result.steps_unknown:
+        print(f"  Unknown:        {', '.join(result.steps_unknown)} "
+              "(no readable step report)", file=sys.stderr)
+    if result.scan_status != "success":
+        print(f"  Scan status:    {result.scan_status}", file=sys.stderr)
     if result.usage.total_input_tokens == 0 and result.metrics.errors > 0:
         print("", file=sys.stderr)
         print("  *** No API calls succeeded — repository was NOT analyzed. ***", file=sys.stderr)

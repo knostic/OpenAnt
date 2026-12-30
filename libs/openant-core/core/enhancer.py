@@ -12,6 +12,7 @@ automatically. Checkpoints are preserved alongside results (see the scanner's en
 import os
 import sys
 
+from core.scan_census import build_not_analyzed_census
 from core.schemas import EnhanceResult
 from core import tracking
 from core.progress import ProgressReporter
@@ -232,8 +233,18 @@ def enhance_dataset(
     # predicate (analyzer.py:523): a diff that selected ZERO units still
     # counts as annotated — filtering to 0 beats spending the limit on
     # unrelated units (sonnet confirm-round catch).
+    # #718: the enhance-side drops are COUNTED and stamped into the
+    # enhanced dataset's metadata (the inherited census the analyzer
+    # merges with its own) — the r1-F2 catch: the DEFAULT scan path
+    # (enhance on) truncated here and diff-filtered here, and the
+    # analyzer's own zero-drop census left the classes invisible on
+    # every surface
+    _enh_census_diff = 0
+    _enh_census_limit = 0
     if any("diff_selected" in u for u in units if isinstance(u, dict)):
+        _pre_diff = len(units)
         units = [u for u in units if isinstance(u, dict) and u.get("diff_selected")]
+        _enh_census_diff = _pre_diff - len(units)
     # #739: the selection mode a --limit run used, stamped over the
     # population the slice ACTUALLY selected from (the #213 diff-selected
     # subset when diff-mode annotated the dataset — the label must never
@@ -246,10 +257,24 @@ def enhance_dataset(
         # the mode is printed so a limited run never reads as a
         # priority-based sample when it is not.
         _limit_mode = limit_mode_for(units, limit)
+        _pre_limit = len(units)
         units = select_units_for_limit(units, limit)
+        _enh_census_limit = _pre_limit - len(units)
         dataset["units"] = units  # so the agentic/single-shot paths enhance only these
         print(f"[Enhance] Limit {limit}: selection mode {_limit_mode}",
               file=sys.stderr)
+    _enh_not_analyzed = build_not_analyzed_census(
+        diff_filter=_enh_census_diff, limit=_enh_census_limit)
+    if _enh_not_analyzed:
+        # #718 (the r3-D1 catch): MERGE with any existing inherited block —
+        # a chained enhance (an already-narrowed enhanced dataset fed back
+        # in with a second --limit) would otherwise OVERWRITE the upstream
+        # stamp and lose its drops; the merge's own-when-nonzero/sum
+        # semantics are the same ones the analyzer applies
+        from core.scan_census import merge_census
+        _meta = dataset.setdefault("metadata", {})
+        _meta["not_analyzed"] = merge_census(
+            _meta.get("not_analyzed"), _enh_not_analyzed)
     print(f"[Enhance] Units to enhance: {len(units)}", file=sys.stderr)
 
     # Set up progress reporter

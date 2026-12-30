@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/fatih/color"
+	"github.com/knostic/open-ant-cli/internal/report"
 	"github.com/knostic/open-ant-cli/internal/types"
 )
 
@@ -514,6 +515,41 @@ func PrintBuildOutputSummary(data map[string]any) {
 	fmt.Println()
 }
 
+// notAnalyzedFromEnvelope reads the ANALYZE step's not-analyzed census out
+// of the scan envelope (`data.step_reports[].summary.not_analyzed`, the
+// shape `ScanResult.to_dict()` already ships) and renders it with the one
+// renderer every other Go surface uses — report.StepReport.
+// NotAnalyzedDetails. Every layer is type-asserted: a missing, hand-edited
+// or wrongly-shaped envelope yields "" and prints nothing, never a
+// fabricated count. The analyze row is the authority (the Python side
+// copies that census onto the synthetic `scan` row too; taking the analyze
+// row keeps the terminal to ONE statement of the figure).
+func notAnalyzedFromEnvelope(data map[string]any) string {
+	steps, ok := data["step_reports"].([]any)
+	if !ok {
+		return ""
+	}
+	for _, raw := range steps {
+		sr, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := sr["step"].(string); name != "analyze" {
+			continue
+		}
+		summary, ok := sr["summary"].(map[string]any)
+		if !ok {
+			continue
+		}
+		census, ok := summary["not_analyzed"].(map[string]any)
+		if !ok {
+			continue
+		}
+		return report.StepReport{NotAnalyzed: census}.NotAnalyzedDetails()
+	}
+	return ""
+}
+
 // PrintScanSummaryV2 outputs a formatted summary of scan results using the
 // updated pipeline output schema (Phase 9+).
 func PrintScanSummaryV2(data map[string]any) {
@@ -551,6 +587,21 @@ func PrintScanSummaryV2(data map[string]any) {
 	verified := intFromAny(metrics["verified"])
 
 	PrintKeyValue("Total units analyzed", fmt.Sprintf("%d", total))
+
+	// #718 B1 (the PR#890 review catch): the not-analyzed census, beside
+	// the coverage number it qualifies. "Total units analyzed: N" alone
+	// made a scan that dropped units (the diff filter, --limit truncation,
+	// the per-reason error buckets) read IDENTICAL to a scan of N units
+	// analyzed in full — the issue's own falsifier, on the terminal the
+	// operator actually watches. The counts already ride the envelope
+	// (ScanResult.to_dict carries step_reports, whose analyze row carries
+	// summary.not_analyzed), so this is a RENDERER line, not new plumbing,
+	// and it reuses the SAME renderer the HTML rows and the SARIF
+	// notifications use so the three can never disagree. Present-only: a
+	// fully-analyzed scan prints nothing (the #602 contract).
+	if d := notAnalyzedFromEnvelope(data); d != "" {
+		yellow.Printf("  ⚠ %s\n", d)
+	}
 
 	// #323: the reachability advisory, in the Scan Results section (wave r1:
 	// it landed under Output Files before — a coverage number beside the
@@ -633,17 +684,48 @@ func PrintScanSummaryV2(data map[string]any) {
 		PrintKeyValue("Summary report", path)
 	}
 
-	// Skipped steps
+	// Skipped steps. #726: the reason rides every entry but an opt-out
+	// (not_requested) — a step that FAILED and was continued past must not
+	// read as a skip here any more than on the Python summary; and the
+	// steps with no readable report are named, never silent.
 	if skipped, ok := data["skipped_steps"].([]any); ok && len(skipped) > 0 {
+		reasons, _ := data["skipped_step_reasons"].(map[string]any)
 		names := make([]string, 0, len(skipped))
 		for _, s := range skipped {
-			if name, ok := s.(string); ok {
+			name, ok := s.(string)
+			if !ok {
+				continue
+			}
+			reason, ok := reasons[name].(string)
+			if !ok || reason == "" {
+				reason = "skipped" // the Python summary's default (byte parity)
+			}
+			if reason == "not_requested" {
 				names = append(names, name)
+			} else {
+				names = append(names, name+" ("+reason+")")
 			}
 		}
 		if len(names) > 0 {
 			dim.Printf("  Skipped: %s\n", strings.Join(names, ", "))
 		}
+	}
+	if unknown, ok := data["steps_unknown"].([]any); ok && len(unknown) > 0 {
+		names := make([]string, 0, len(unknown))
+		for _, s := range unknown {
+			if name, ok := s.(string); ok {
+				names = append(names, name)
+			}
+		}
+		if len(names) > 0 {
+			yellow.Printf("  Unknown: %s (no readable step report)\n", strings.Join(names, ", "))
+		}
+	}
+	// #726: the scan status is the worst step outcome — printed whenever it
+	// is not a clean success, so a failed-and-continued step is visible
+	// on this summary too (the Python summary prints the same line).
+	if status, ok := data["scan_status"].(string); ok && status != "" && status != "success" {
+		yellow.Printf("  Scan status: %s\n", status)
 	}
 
 	fmt.Println()

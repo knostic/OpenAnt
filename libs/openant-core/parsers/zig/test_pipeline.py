@@ -20,6 +20,7 @@ import argparse
 import sys
 from pathlib import Path
 from utilities.file_io import write_json
+from utilities.prune_telemetry import borrowed_guard_record, merge_guard_record, orphan_root_retention
 
 # Add parent directories to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
@@ -28,6 +29,7 @@ from parsers.zig.repository_scanner import RepositoryScanner
 from parsers.zig.function_extractor import FunctionExtractor
 from parsers.zig.call_graph_builder import CallGraphBuilder
 from parsers.zig.unit_generator import UnitGenerator
+from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS
 
 
 def main():
@@ -58,6 +60,12 @@ def main():
         type=int,
         default=3,
         help="Maximum depth for dependency resolution",
+    )
+    parser.add_argument(
+        "--max-enhanced-chars",
+        type=int,
+        default=DEFAULT_MAX_ENHANCED_CODE_CHARS,
+        help="Per-unit code-point budget for assembled enhanced code (#721; 0 disables)",
     )
 
     args = parser.parse_args()
@@ -147,6 +155,7 @@ def main():
             call_graph_output,
             str(repo_path),
             dependency_depth=args.dependency_depth,
+            max_enhanced_chars=args.max_enhanced_chars,
         )
         dataset, analyzer_output = generator.generate(name=args.name)
         # #768: the filter's record reaches the DATASET (the reader surface).
@@ -228,6 +237,7 @@ def apply_reachability_filter(call_graph_output: dict, repo_path: str,
     # 'unit_type' the Zig extractor emits, which the detector reads directly).
     detector = EntryPointDetector(functions, call_graph)
     entry_points = detector.detect_entry_points()
+    _structural_eps = set(entry_points)   # #722: before any library union
 
     # Library-mode: seed the exported public API (a library has no main/route/CLI
     # marker). Union-only — never drops a structurally-detected entry point.
@@ -254,6 +264,39 @@ def apply_reachability_filter(call_graph_output: dict, repo_path: str,
         reachable = set(functions.keys())
 
     # Filter functions to only reachable ones.
+    # #722: the orphan-rate guard (the #301 advisory's fire condition as a
+    # decision input) — a mostly-orphan prune set is a call graph missing
+    # its edges, so every orphan root and its forward closure is retained
+    # instead of pruned. Core parity.
+    _run_candidates = set(functions) - set(reachable)
+    _pre_guard_reachable = set(reachable)
+    _guard_retain, _orphan_guard = orphan_root_retention(
+        _run_candidates, call_graph, reverse_call_graph, reachable_ids=reachable)
+    if _orphan_guard is not None:
+        reachable = set(reachable) | _guard_retain
+
+    # #722 / r3-F1: library mode ADDS seeds, and a smaller candidate set can
+    # drop the rate below the threshold — the detector-only run's retention
+    # rides along, so the union can never shrink the kept set.
+    _library_retain, _library_guard = set(), None
+    if library_mode and _structural_eps and entry_points != _structural_eps:
+        _det = ReachabilityAnalyzer(functions=functions, reverse_call_graph=reverse_call_graph,
+                                    entry_points=_structural_eps).get_all_reachable()
+        _library_retain, _library_guard = orphan_root_retention(
+            set(functions) - set(_det), call_graph, reverse_call_graph, reachable_ids=_det)
+        if _library_guard is not None:
+            reachable = set(reachable) | _library_retain
+            if _orphan_guard is None:
+                # r5-F1: describe THIS run; the baseline's own numbers under baseline_record
+                _orphan_guard = borrowed_guard_record(
+                    _run_candidates, _library_retain, "detector_only", _library_guard,
+                    pre_guard_reachable=_pre_guard_reachable, call_graph=call_graph)
+            else:
+                # r6-F1: the outcome keys describe the RUN (own ∪ baseline retention)
+                _orphan_guard = merge_guard_record(
+                    _orphan_guard, _run_candidates, _guard_retain, _library_retain,
+                    {"detector_only": _library_guard["retained_units"]})
+
     filtered_functions = {
         fid: finfo for fid, finfo in functions.items() if fid in reachable
     }
@@ -291,6 +334,8 @@ def apply_reachability_filter(call_graph_output: dict, repo_path: str,
     result["_reachability_filter"] = reachability_filter_record(
         detector, _n_units, len(entry_points),
         _n_reachable_units, keep_all_why=_keep_all_why)
+    if _orphan_guard is not None:
+        result["_reachability_filter"]["orphan_guard"] = _orphan_guard  # #722
     if not _keep_all_why:
         # r1-F3 (core parity): the FILTERED arm stamps the advisory when it
         # fires — the keep-all arm NEVER does (core's keep-all branch returns
