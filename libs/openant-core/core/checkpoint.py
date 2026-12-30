@@ -652,6 +652,8 @@ class StepCheckpoint:
             # (agent_context for agentic, llm_context for single-shot). Legacy
             # agentic checkpoints omit context_key → default agent_context.
             ctx_key = data.get("context_key", "agent_context")
+            if not isinstance(ctx_key, str):
+                ctx_key = "agent_context"   # #727: a hostile key value reads under the default
             enhance_ctx = data.get(ctx_key, {})
             if isinstance(enhance_ctx, dict) and enhance_ctx.get("error"):
                 is_error = True
