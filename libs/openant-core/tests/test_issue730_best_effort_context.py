@@ -369,13 +369,22 @@ def test_a_marker_only_assembly_keeps_the_parsers_dependency_provenance(tmp_path
     assert origin["deps_inlined"] is True and origin["files_included"] == ["dep.py"], origin
 
 
-def test_a_primary_truncation_resets_the_dependency_provenance(tmp_path):
-    """C730-05: when the budget truncates the PRIMARY (it alone exceeds the
-    budget once the agent added a part), the parser's provenance may name
-    code that was cut — it is reset, and the marker says the primary was cut."""
+def test_an_over_cap_primary_is_kept_whole_instead_of_being_truncated(tmp_path):
+    """C730-06 (supersedes C730-05): a primary that ALONE exceeds the cap is
+    never cut by the agentic stage. The agent's parts are budgeted against
+    the room REMAINING after the primary — here none — so every part is
+    omitted and the overflow is disclosed by the marker, while the parser's
+    own provenance (which still describes code that is all still present)
+    is left exactly as the parser wrote it.
+
+    This replaces the earlier C730-05 expectation that the primary be cut and
+    the provenance reset: cutting it destroyed parser-assembled dependency
+    bodies mid-function and wrote ``deps_inlined=False``/``files_included=[]``
+    over code that was still in the blob."""
     from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS
     from utilities.agentic_enhancer.agent import enhance_unit_with_agent
     primary = "x = 1\n" * (DEFAULT_MAX_ENHANCED_CODE_CHARS // 4 + 1)
+    assert len(primary) > DEFAULT_MAX_ENHANCED_CODE_CHARS
     unit = {"id": "t.py:fn", "unit_type": "function", "language": "python",
             "code": {"primary_code": primary,
                      "primary_origin": {"file_path": "t.py", "deps_inlined": True, "files_included": ["dep.py"]}},
@@ -383,9 +392,10 @@ def test_a_primary_truncation_resets_the_dependency_provenance(tmp_path):
     enhanced = enhance_unit_with_agent(unit, _Index(), _FakeBinding(_FakeAdapter(
         [_result([_read("lib.py:helper")], "tool_use"), _end_turn()])), tracker=_FakeTracker())
     origin = enhanced["code"]["primary_origin"]
-    assert len(enhanced["code"]["primary_code"]) < len(primary)
-    assert "the primary code was truncated" in enhanced["code"]["primary_code"]
-    assert origin["deps_inlined"] is False and origin["files_included"] == [], origin
+    assert enhanced["code"]["primary_code"].startswith(primary), "the primary was cut"
+    assert "the primary code was truncated" not in enhanced["code"]["primary_code"]
+    assert "dependency part(s) omitted" in enhanced["code"]["primary_code"]
+    assert origin["deps_inlined"] is True and origin["files_included"] == ["dep.py"], origin
     assert origin.get("enhanced_truncated") is True and origin["functions_inlined"] == 0
 
 
@@ -401,3 +411,113 @@ def test_the_executor_records_only_successful_reads():
     assert list(ex.read_function_ids) == ["lib.py:a", "lib.py:b"]
     ex.set_unit_context([], [])
     assert list(ex.read_function_ids) == []
+
+
+# --- #730 r4-F1/F2: the agentic stage never cuts the parser's primary --------
+
+def _finish_block_with(ids, classification="exploitable"):
+    """A COMPLETE, valid finish naming the given include ids (the shared
+    ``_finish_block`` hard-codes a single unresolvable id)."""
+    return ToolUseBlock(id="t1", name="finish", input={
+        "include_functions": [{"id": i, "reason": "needed"} for i in ids],
+        "usage_context": "ctx", "security_classification": classification,
+        "classification_reasoning": "r", "confidence": 0.9,
+    })
+
+
+def test_a_raised_cap_parser_primary_survives_the_agentic_assembly_whole():
+    """r4-F1 (blocking): a 70,130-char primary the parser legitimately
+    assembled under a raised ``--max-enhanced-chars`` (two dependency bodies
+    inlined, the parser's own #721 marker at the end) plus ONE resolving part
+    from a COMPLETED `exploitable` finish.
+
+    Before the fix the agentic consumer budgeted at the hard-coded 60,000 and
+    ``budget_chunks`` returned ``primary[:room]``: 10,130 chars of
+    parser-inlined dependency code cut mid-function, the parser's marker
+    deleted, the agent's own requested part dropped, and
+    ``deps_inlined=False``/``files_included=[]`` written over dependency code
+    that was still in the blob. Master never truncated anything here."""
+    from utilities.agentic_enhancer.agent import enhance_unit_with_agent
+    from core.file_boundary import boundary_for_language
+    boundary = boundary_for_language("python")
+    d2 = "def d2():\n" + ("    y = 2\n" * 3000)
+    tail = "# [parser #721 marker]"
+    head = ("def fn():\n" + "    z = 3\n" * 2000) + boundary + d2
+    primary = head + "#" * (70_130 - len(head) - len(tail)) + tail
+    assert len(primary) == 70_130
+    body = "def newfn():\n    return 'the agent part'\n"
+    unit = {"id": "a.py:fn", "unit_type": "function", "language": "python",
+            "code": {"primary_code": primary,
+                     "primary_origin": {"file_path": "a.py", "deps_inlined": True,
+                                        "files_included": ["a.py", "d.py"],
+                                        "enhanced_length": len(primary)}},
+            "metadata": {}}
+    enhanced = enhance_unit_with_agent(
+        unit, _Index({"c.py:newfn": {"code": body}}),
+        _FakeBinding(_FakeAdapter([_result([_finish_block_with(["c.py:newfn"])], "tool_use")])),
+        tracker=_FakeTracker())
+    out = enhanced["code"]["primary_code"]
+    origin = enhanced["code"]["primary_origin"]
+    assert enhanced["agent_context"]["security_classification"] == "exploitable"
+    assert out.startswith(primary), f"the primary was cut: {len(primary)} -> {len(out)}"
+    assert d2 in out, "a parser-inlined dependency body was cut"
+    assert tail in out, "the parser's own #721 marker was deleted"
+    # no room remains, so the agent's part is omitted -- and SAID to be
+    assert "dependency part(s) omitted" in out
+    assert "the primary code was truncated" not in out
+    assert origin["deps_inlined"] is True, origin
+    assert origin["files_included"] == ["a.py", "d.py"], origin
+    assert origin["enhanced_length"] == len(out)
+
+
+def test_the_default_cap_overflow_band_the_parser_itself_emits_is_not_cut():
+    """r4-F1, the half reachable from the MAIN CLI (which never forwards
+    ``--max-enhanced-chars``): ``assemble_budgeted_parts`` at the DEFAULT cap
+    emits primaries in the 60,001-60,110 band (budgeted code plus its own
+    boundary-separated marker line). Any such unit the agent touched was cut
+    to 60,000 mid-line and had the parser's marker replaced."""
+    from parsers.enhanced_code_budget import DEFAULT_MAX_ENHANCED_CODE_CHARS, truncation_marker
+    from utilities.agentic_enhancer.agent import enhance_unit_with_agent
+    from core.file_boundary import boundary_for_language
+    boundary = boundary_for_language("python")
+    parser_marker = truncation_marker(1, DEFAULT_MAX_ENHANCED_CODE_CHARS)
+    body = "def fn():\n" + ("    y \n" * 8000)
+    body += "#" * (59_950 - len(body))
+    primary = body + boundary + parser_marker
+    assert DEFAULT_MAX_ENHANCED_CODE_CHARS < len(primary) <= 60_110, len(primary)
+    unit = {"id": "a.py:fn", "unit_type": "function", "language": "python",
+            "code": {"primary_code": primary,
+                     "primary_origin": {"file_path": "a.py", "deps_inlined": True,
+                                        "files_included": ["a.py", "b.py"],
+                                        "enhanced_truncated": True}},
+            "metadata": {}}
+    enhanced = enhance_unit_with_agent(
+        unit, _Index({"c.py:newfn": {"code": "def newfn():\n    return 1\n"}}),
+        _FakeBinding(_FakeAdapter([_result([_finish_block_with(["c.py:newfn"])], "tool_use")])),
+        tracker=_FakeTracker())
+    out = enhanced["code"]["primary_code"]
+    origin = enhanced["code"]["primary_origin"]
+    assert out.startswith(primary), f"the primary was cut: {len(primary)} -> {len(out)}"
+    assert parser_marker in out, "the parser's own #721 marker was deleted"
+    assert origin["deps_inlined"] is True and origin["files_included"] == ["a.py", "b.py"], origin
+
+
+def test_the_agentic_stats_tolerate_a_corrupt_checkpoint_row():
+    """r4-F2: ``_compute_agentic_stats`` runs over EVERY restored row at the
+    end of ``enhance_dataset_agentic``, so a hand-edited or corrupt checkpoint
+    whose ``code`` or ``primary_origin`` is not a dict re-raised
+    ``AttributeError`` on every resume. The C730-04 guard on the stamp in
+    agent.py (and ``analysis_core``'s own ``isinstance(code_field, dict)``
+    read) tolerate the identical shape; this read now does too, falling back
+    to the request count because a non-dict shape carries no stamp."""
+    from utilities.context_enhancer import ContextEnhancer
+    ctx = {"include_functions": [{"id": "x"}], "security_classification": "neutral"}
+    for code in ("not a dict", [1, 2], 7,
+                 {"primary_code": "x", "primary_origin": "garbage"},
+                 {"primary_code": "x", "primary_origin": ["a"]},
+                 {"primary_code": "x", "primary_origin": 7}):
+        stats = ContextEnhancer._compute_agentic_stats(
+            [{"id": "u", "code": code, "agent_context": dict(ctx)}])
+        assert stats["units_processed"] == 1, code
+        assert stats["functions_added"] == 1, code      # request-count fallback
+        assert stats["units_with_context"] == 1, code

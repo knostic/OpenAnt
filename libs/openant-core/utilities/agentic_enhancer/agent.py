@@ -896,8 +896,22 @@ def enhance_unit_with_agent(
             # grew, it never truncates a primary it did not touch (the
             # unresolved-id list of a completed finish used to be a no-op)
             if parts:
+                # C730-06: the agentic stage budgets ONLY the parts it ADDS —
+                # it never cuts the primary the parser already built. The cap
+                # floor is the primary's own length, so the agent's parts are
+                # selected against the budget REMAINING after the primary and
+                # a primary that alone exceeds the cap degrades to the
+                # marker-only path (every part omitted, the overflow recorded
+                # by the marker + `enhanced_truncated`) instead of being
+                # truncated. Reachable two ways: a primary parsed under a
+                # raised `--max-enhanced-chars`, and the 60,001–60,110 band
+                # `assemble_budgeted_parts` itself emits at the DEFAULT cap —
+                # both were cut mid-line, the parser's own #721 marker
+                # deleted, and `deps_inlined=False`/`files_included=[]`
+                # written over dependency code that is still present.
+                max_chars = max(DEFAULT_MAX_ENHANCED_CODE_CHARS, len(current_code))
                 budget = budget_chunks([(current_code, None)] + parts,
-                                       DEFAULT_MAX_ENHANCED_CODE_CHARS, FILE_BOUNDARY)
+                                       max_chars, FILE_BOUNDARY)
                 kept = budget.included[1:]
                 additional_files = {file_path for _, file_path in kept if file_path}
                 # #614 review: compute the metadata into locals FIRST and
@@ -908,7 +922,10 @@ def enhance_unit_with_agent(
                 current_files = set(origin.get("files_included", []))
                 if budget.primary_truncated:
                     # C730-05: the PRIMARY was cut — the parser's provenance
-                    # may name dependency code that is no longer there
+                    # may name dependency code that is no longer there.
+                    # Unreachable by construction since C730-06 floors the cap
+                    # at the primary's length; retained as the guard that
+                    # holds if `budget_chunks`' primary rule ever changes.
                     origin["deps_inlined"] = False
                     origin["files_included"] = []
                 else:
