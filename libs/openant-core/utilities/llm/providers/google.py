@@ -552,6 +552,8 @@ def _response_to_unified(response: Any) -> CompletionResult:
         # Surface it instead of returning an empty end_turn, which pipeline
         # code would read as a clean (passing) result — for a security tool
         # that would mask a refusal as a non-finding.
+        # #728: the refusal carries the response's usage — read before the raise
+        _blocked_usage = getattr(response, "usage_metadata", None)
         feedback = getattr(response, "prompt_feedback", None)
         block_reason = getattr(feedback, "block_reason", None) if feedback else None
         # #212: a prompt-level policy block IS a refusal (the same
@@ -565,11 +567,19 @@ def _response_to_unified(response: Any) -> CompletionResult:
         if block_reason:
             raise LLMRefusalError(
                 f"Gemini refused the request "
-                f"(prompt blocked: {block_reason})"
+                f"(prompt blocked: {block_reason})",
+                input_tokens=getattr(_blocked_usage, "prompt_token_count", 0) if _blocked_usage else 0,
+                output_tokens=_gemini_output_tokens(_blocked_usage) if _blocked_usage else 0,
+                usage_details=_extract_usage_details(_blocked_usage),
             )
         raise LLMResponseError(
             f"Gemini returned no candidates (empty response; no prompt "
-            "block reason supplied)"
+            "block reason supplied)",
+            # #728 (r2-F4): a parsed response the provider billed carries
+            # its usage on the raise
+            input_tokens=getattr(_blocked_usage, "prompt_token_count", 0) if _blocked_usage else 0,
+            output_tokens=_gemini_output_tokens(_blocked_usage) if _blocked_usage else 0,
+            usage_details=_extract_usage_details(_blocked_usage),
         )
 
     # Usage metadata lives on response.usage_metadata for the new SDK.
@@ -589,7 +599,10 @@ def _response_to_unified(response: Any) -> CompletionResult:
         # count derives correctly for every provider family.
         raise LLMRefusalError(
             f"Gemini refused the request (finish_reason={raw_finish!r}); "
-            "the candidate was withheld for safety or policy reasons"
+            "the candidate was withheld for safety or policy reasons",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            usage_details=usage_details,
         )
 
     # R4-1: a candidate that carried NO usable content -- no TextBlock and no
