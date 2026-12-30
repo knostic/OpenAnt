@@ -1652,14 +1652,16 @@ def generate_disclosure_docs(
         ReportResult with the output directory path and usage info.
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    from report.generator import generate_disclosure as _generate_disclosure, _merge_usage, merge_dynamic_results
+    from report.generator import generate_disclosure as _generate_disclosure, _extract_usage, _merge_usage, merge_dynamic_results
     from report.schema import validate_pipeline_output, ValidationError
     from utilities.llm import (
         build_phase_registry,
         load_config_file,
+        lookup_pricing,
         probe_registry_or_raise,
         resolve_llm_config,
     )
+    from utilities.llm.adapter import LLMResponseError
 
     print("[Report] Generating disclosure documents (LLM)...", file=sys.stderr)
 
@@ -1718,25 +1720,161 @@ def generate_disclosure_docs(
             disclosure_text, usage = _generate_disclosure(finding, product_name, report_binding)
             filename = f"DISCLOSURE_{i:02d}_{safe_disclosure_filename(finding['short_name'])}.md"
             filepath = os.path.join(output_dir, filename)
-            with open_utf8(filepath, "w") as f:
-                f.write(disclosure_text)
+            try:
+                with open_utf8(filepath, "w") as f:
+                    f.write(disclosure_text)
+            except BaseException as exc:
+                # #728 (r2-F1): a failure AFTER the adapter returned (the
+                # file write) leaves a billed call behind — its usage rides
+                # the exception so the loop can count it
+                exc.disclosure_usage = usage
+                raise
             return finding["short_name"], filepath, usage
 
         executor = ThreadPoolExecutor(max_workers=8)
-        futures = {executor.submit(_one, item): item for item in confirmed}
+        futures = {}
+        _failure = None
+        _interrupted = False
+        _consumed = set()
+        # #728: one failing disclosure must neither abandon the completed
+        # disclosures' usage nor leak the executor. Before this the loop
+        # appended each future's usage only as it yielded and re-raised a
+        # failed result at once — the remaining futures' usage was never
+        # read, the merged-usage recording after the loop was never
+        # reached (the per-call adapter path records nothing itself), and
+        # an ordinary exception skipped the shutdown (only the interrupt
+        # handler cleaned up), so paid workers kept calling while the
+        # scanner finalized. Submission is inside the protected region
+        # too (the final audit's C728-01): a submit that raises (a thread
+        # that cannot start) drains and accounts the work already accepted.
         try:
+            for item in confirmed:
+                futures[executor.submit(_one, item)] = item
             for future in as_completed(futures):
-                name, filepath, usage = future.result()
+                _consumed.add(future)
+                try:
+                    name, filepath, usage = future.result()
+                except KeyboardInterrupt:
+                    # a KeyboardInterrupt delivered HERE is the main
+                    # thread's (signals reach the main thread only; no
+                    # production code raises one from a worker) — it
+                    # propagates at once; every other base exception a
+                    # worker raises (r2-F3: a SystemExit) drains the running
+                    # siblings like an ordinary error, then propagates after
+                    # the loop
+                    raise
+                except BaseException as exc:
+                    # (r2-F5: never skipped by exception TYPE — a worker that
+                    # raises CancelledError itself is a real failure. A future
+                    # THIS loop cancelled never ran and surfaces here as
+                    # CancelledError with a failure already remembered, so it
+                    # is drained like the rest; the ledger's surviving
+                    # state-gate mutant showed a gate in front was redundant.)
+                    if _failure is None:
+                        _failure = exc
+                        # stop paying for disclosures this run will not use:
+                        # every future not yet running is cancelled (the
+                        # running ones finish and their usage is read below)
+                        for pending in futures:
+                            pending.cancel()
+                    # #728 (r1-F1): a billed failure the adapter raised
+                    # carries its usage (#537) — and this aggregate is its
+                    # only accounting path here (the adapter is called
+                    # directly, with no per-call record), so a refused or
+                    # rejected disclosure's spend joins the merge
+                    if isinstance(exc, LLMResponseError) and (
+                            exc.input_tokens or exc.output_tokens or exc.usage_details):
+                        all_usages.append(_extract_usage(
+                            exc.input_tokens, exc.output_tokens, report_binding.model,
+                            usage_details=exc.usage_details,
+                            pricing=lookup_pricing(report_binding)))
+                    # r2-F1: a failure after the adapter returned (the file
+                    # write) carries the billed call's usage on the exception
+                    _written = getattr(exc, "disclosure_usage", None)
+                    if isinstance(_written, dict):
+                        all_usages.append(_written)
+                    continue
                 all_usages.append(usage)
                 count += 1
-                print(f"  [{count}/{len(confirmed)}] {name} -> {filepath}",
-                      file=sys.stderr)
-        except KeyboardInterrupt:
-            print("\n[Report] Interrupted — cancelling pending disclosures...",
-                  file=sys.stderr, flush=True)
-            executor.shutdown(wait=False, cancel_futures=True)
+                # r3-F2: the per-success progress line is the #701 class
+                # too — a stderr that fails here must not mask a remembered
+                # worker failure nor stop the drain
+                try:
+                    print(f"  [{count}/{len(confirmed)}] {name} -> {filepath}",
+                          file=sys.stderr)
+                except Exception:
+                    pass
+        except BaseException as exc:
+            # the main thread's interrupt (or any other base exception
+            # here): remember it FIRST (r2-F2) so the completed
+            # disclosures' usage is recorded in the finally even when the
+            # message cannot be printed (a closed stderr — the #701 class).
+            # The bare raise below re-raises THIS exception whatever
+            # `_failure` holds; the guard on the success print is what keeps
+            # a stderr failure from masking a worker's remembered failure,
+            # and this conditional only keeps `_failure` pointing at the
+            # first failure seen (r4-F1: no precedence rule beyond that).
+            if _failure is None:
+                _failure = exc
+            if isinstance(exc, KeyboardInterrupt):
+                # (r8-F1) the interrupt must never wait — even when the
+                # failure it interrupts was a worker's, remembered earlier
+                _interrupted = True
+                try:
+                    print("\n[Report] Interrupted — cancelling pending disclosures...",
+                          file=sys.stderr, flush=True)
+                except Exception:
+                    pass
             raise
-        executor.shutdown(wait=False)
+        finally:
+            # an interrupt must not wait (#417: the exit-130 contract); any
+            # other failure waits for the work already accepted (a submit
+            # that raised mid-way leaves earlier disclosures running — their
+            # spend is accounted when they finish, never abandoned). A
+            # Ctrl-C that lands DURING that wait (r9-F1) must not skip the
+            # harvest and the record below: it is held and re-raised after
+            # them.
+            _late_interrupt = None
+            try:
+                executor.shutdown(wait=_failure is not None and not _interrupted,
+                                   cancel_futures=True)
+            except KeyboardInterrupt as _ki:
+                _late_interrupt = _ki
+            # (r10-F1) a held late interrupt on a SUCCESSFUL run records
+            # too: the re-raise below would otherwise skip the normal-path
+            # record and lose the whole run's spend
+            if _failure is not None or _late_interrupt is not None:
+                # (the final audit's C728-02) a disclosure that already
+                # COMPLETED when the loop stopped (an interrupt lands before
+                # its future was yielded) is accounted without waiting for
+                # anything still running; a future the loop cancelled has no
+                # result and is skipped by its own state
+                for future in futures:
+                    if future in _consumed or not future.done() or future.cancelled():
+                        continue
+                    try:
+                        _r = future.result()
+                    except BaseException as _exc:
+                        if isinstance(_exc, LLMResponseError) and (
+                                _exc.input_tokens or _exc.output_tokens or _exc.usage_details):
+                            all_usages.append(_extract_usage(
+                                _exc.input_tokens, _exc.output_tokens, report_binding.model,
+                                usage_details=_exc.usage_details,
+                                pricing=lookup_pricing(report_binding)))
+                        _w = getattr(_exc, "disclosure_usage", None)
+                        if isinstance(_w, dict):
+                            all_usages.append(_w)
+                        continue
+                    all_usages.append(_r[2])
+                if all_usages:
+                    # the completed disclosures' spend is recorded before the
+                    # failure propagates — the aggregate is its only accounting
+                    # path (the adapter is called directly, with no per-call record)
+                    _record_usage_in_tracker(_merge_usage(all_usages), report_binding)
+            if _late_interrupt is not None:
+                raise _late_interrupt
+        if _failure is not None:
+            raise _failure
 
     merged_usage = _merge_usage(all_usages) if all_usages else {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cost_usd": 0.0}
 
