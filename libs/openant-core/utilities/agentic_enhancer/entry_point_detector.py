@@ -242,7 +242,77 @@ SWIFT_FRAMEWORK_HOOK_PREFIXES = (
     # the VoIP push registry (PKPushRegistryDelegate), the window-scene
     # geometry / quick-action hooks (UIWindowSceneDelegate)
     'userNotificationCenter', 'pushRegistry', 'windowScene',
+    # r17-F1 (THE FAMILY RULE applied to its own gap): the families above are
+    # the APP and SCENE roots only. Every other framework-invoked Swift root
+    # — the whole view layer of a storyboard UIKit app — was UNCOVERED, so the
+    # app/scene hooks became the FIRST seeds, the zero-seed keep-all net was
+    # suppressed, and the view controllers and their sinks were pruned as
+    # orphans with their closures (an executed differential on a canonical
+    # Xcode UIKit template: 27/27 kept at base with the loud net, 3/27 at the
+    # partial list with NO warning — the #722 orphan-rate guard does not fire
+    # at rate 0.29 < 0.5; the JS-eval, URL-open, SQL and TLS-trust sinks were
+    # all among the pruned). These are the delegate/dataSource selector
+    # families whose name IS a framework TYPE name (UITableView,
+    # UICollectionView, UITextField, UITextView, WKWebView, URLSession,
+    # UIScrollView, UINavigationController, UITabBarController,
+    # UISplitViewController, UISearchBar, UIImagePickerController,
+    # UIDocumentPicker, WKUserContentController, CLLocationManager) — a user
+    # type's own method named for a UIKit class is rare, so these carry no
+    # FALSE-first-seed hazard of the r3-F1 kind (the generic verb-phrases stay
+    # label-gated below, and the generic-English roots are exact names).
+    'tableView', 'collectionView', 'textField', 'textView', 'webView',
+    'urlSession', 'scrollView', 'navigationController', 'tabBarController',
+    'splitViewController', 'searchBar',
+    'imagePickerController', 'documentPicker', 'userContentController',
+    'locationManager',
 )
+# (this fix's own hunt) ``touches``/``presses`` were prefixes here first and are
+# NOT: unlike the type-named families above they are generic English, so the
+# prefix rule seeded a geometry/physics library's own ``touchesIntersecting``,
+# ``touchesGround`` or ``pressesKey`` — a FALSE first seed that flips a
+# zero-seed library's keep-all net to a silent prune, the r3-F1 hazard this
+# file forbids. The UIResponder event roots are listed as EXACT selectors in
+# the lifecycle set below instead, which costs no root and opens no hazard.
+# ``searchController`` was likewise dropped as dead weight: the real
+# UISearchControllerDelegate selectors are ``willPresentSearchController`` and
+# friends, which the lifecycle set carries by exact name.
+# r17-F1: the UIViewController / UIView / NSViewController lifecycle selectors.
+# These CANNOT ride SWIFT_FRAMEWORK_HOOK_EXACT_NAMES: that branch requires >=1
+# parameter (every app/scene selector takes the framework object, so a
+# zero-parameter row there is the r2-F2 computed-property accessor), and the
+# lifecycle hooks are nullary or one-argument by definition — ``viewDidLoad()``
+# takes none. So they are an EXACT set matched at ANY arity, still behind the
+# ``func <name>`` declaration guard (a ``var viewDidLoad`` accessor row is not a
+# hook). An exact set, NOT a ``view`` prefix: ``view`` + an UpperCase
+# continuation would seed ``viewModel`` / ``viewMatrix``, and a FALSE first seed
+# in a zero-seed library flips the keep-all net to a silent prune — the exact
+# hazard r3-F1 carved ``didReceive`` and ``beginRequest`` out for. Every name
+# here is UIViewController/UIView-only in practice, so the over-seed stays in
+# the protected direction without re-opening that hazard.
+SWIFT_FRAMEWORK_HOOK_LIFECYCLE_NAMES = frozenset({
+    # UIViewController / NSViewController appearance + layout cycle
+    'viewDidLoad', 'loadView', 'viewWillAppear', 'viewDidAppear',
+    'viewWillDisappear', 'viewDidDisappear', 'viewWillLayoutSubviews',
+    'viewDidLayoutSubviews', 'viewSafeAreaInsetsDidChange',
+    'viewLayoutMarginsDidChange', 'viewWillTransition', 'viewDidUnload',
+    'updateViewConstraints', 'didReceiveMemoryWarning',
+    # NIB/storyboard instantiation and Interface Builder
+    'awakeFromNib', 'prepareForInterfaceBuilder',
+    # UIView layout + hierarchy callbacks
+    'layoutSubviews', 'didMoveToSuperview', 'didMoveToWindow',
+    'traitCollectionDidChange', 'safeAreaInsetsDidChange',
+    # state restoration (the framework decodes attacker-influenced state here)
+    'encodeRestorableState', 'decodeRestorableState',
+    # UIResponder touch / press / motion events — where touch input enters.
+    # Exact selectors, never a ``touches``/``presses`` prefix (see above).
+    'touchesBegan', 'touchesMoved', 'touchesEnded', 'touchesCancelled',
+    'pressesBegan', 'pressesChanged', 'pressesEnded', 'pressesCancelled',
+    'motionBegan', 'motionEnded', 'motionCancelled',
+    # UISearchControllerDelegate / UISearchResultsUpdating
+    'updateSearchResults', 'willPresentSearchController',
+    'didPresentSearchController', 'willDismissSearchController',
+    'didDismissSearchController',
+})
 SWIFT_FRAMEWORK_HOOK_EXACT_NAMES = frozenset({
     # the delegate selectors proper: application(_:...), scene(_:...), and
     # the r2-F1 root families whose selector IS the bare name with labels
@@ -250,6 +320,21 @@ SWIFT_FRAMEWORK_HOOK_EXACT_NAMES = frozenset({
     # windowScene(_:...)
     'application', 'scene',
     'userNotificationCenter', 'pushRegistry', 'windowScene',
+    # r17-F1: the view-layer delegate/dataSource selectors proper —
+    # tableView(_:didSelectRowAt:), collectionView(_:didSelectItemAt:),
+    # textField(_:shouldChangeCharactersIn:replacementString:),
+    # webView(_:decidePolicyFor:decisionHandler:),
+    # urlSession(_:didReceive:completionHandler:), scrollView(_:...),
+    # userContentController(_:didReceive:) (the JS->native bridge),
+    # locationManager(_:didUpdateLocations:), numberOfSections(in:).
+    # Listed here as well as in the prefixes so they inherit this branch's
+    # r2-F2 accessor guard: a ``var tableView: UITableView`` row that reports
+    # its parameters and reports NONE is not a hook.
+    'tableView', 'collectionView', 'textField', 'textView', 'webView',
+    'urlSession', 'scrollView', 'navigationController', 'tabBarController',
+    'splitViewController', 'searchBar', 'imagePickerController',
+    'documentPicker', 'userContentController', 'locationManager',
+    'numberOfSections',
 })
 # r3-F1: two r2-F1 roots are generic verb-phrases in Swift (a user class's
 # own ``didReceive(frame:)`` delegate or ``beginRequest(url:)`` HTTP client
@@ -261,6 +346,12 @@ SWIFT_FRAMEWORK_HOOK_EXACT_NAMES = frozenset({
 SWIFT_FRAMEWORK_HOOK_LABELED_NAMES = {
     'beginRequest': (['with'],),
     'didReceive': (['_', 'withContentHandler'],),
+    # r17-F1: the storyboard segue hook UIViewController.prepare(for:sender:)
+    # — where a storyboard app hands user data to the next controller, so the
+    # taint enters the view layer through it. ``prepare`` is a generic verb,
+    # so it seeds only on the framework selector's own labels (the r3-F1
+    # mechanism), never on a user type's own ``prepare(query:)``.
+    'prepare': (['for', 'sender'],),
 }
 
 
@@ -290,6 +381,18 @@ def is_swift_framework_hook(func_data: Dict) -> bool:
     'scenery' is not. 'applicationLog' (the prefix + an UpperCase
     continuation) IS seeded as an over-seed: a non-delegate method so named
     is rare and cheap beside a missed root, which is a silent prune.
+
+    r17-F1 completes the family past the app/scene roots, because a PARTIAL
+    list is what the FAMILY RULE above forbids: the view-layer delegate and
+    dataSource selectors named for a UIKit/WebKit/Foundation TYPE
+    (``tableView(_:didSelectRowAt:)``, ``webView(_:decidePolicyFor:...)``,
+    ``urlSession(_:didReceive:...)``, ``textFieldShouldReturn``, ...) join the
+    prefix and exact families, the UIViewController/UIView lifecycle selectors
+    (``viewDidLoad``, ``viewWillAppear``, ``awakeFromNib``, ...) match as an
+    exact set at ANY arity, and ``prepare(for:sender:)`` is label-gated like
+    its two generic-verb siblings. Without them, a storyboard UIKit app's
+    app/scene hooks were its ONLY seeds and the whole view layer pruned
+    silently (27 units -> 3, no warning).
     """
     if not _is_swift_unit(func_data):
         return False
@@ -318,6 +421,12 @@ def is_swift_framework_hook(func_data: Dict) -> bool:
     if isinstance(code, str) and not re.search(
             r'\bfunc\b\s*' + _c + re.escape(name) + r'\s*' + _c + r'[({<]', code):
         return False
+    # r17-F1: the view-layer lifecycle selectors, at ANY arity — ``viewDidLoad()``
+    # is nullary, so the >=1-parameter accessor guard below would reject it. The
+    # ``func <name>`` declaration guard above already excludes the accessor rows
+    # this guard exists for.
+    if name in SWIFT_FRAMEWORK_HOOK_LIFECYCLE_NAMES:
+        return True
     if name in SWIFT_FRAMEWORK_HOOK_EXACT_NAMES or name in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES:
         signature = func_data.get('signature')
         if name in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES and isinstance(signature, (list, tuple)):
