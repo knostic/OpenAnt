@@ -99,15 +99,36 @@ def test_stripper_is_linear_not_redos():
 
 def test_stripper_scaling_is_subquadratic():
     """Doubling the input must not ~quadruple the time (that's O(n^2)). Guards
-    against a future edit reintroducing a find()-to-EOF-per-position regression."""
-    def _time(payload):
-        t = time.time(); _blank_rust_literals(payload); return time.time() - t
-    small = _time('r#"' * 100_000)
-    big = _time('r#"' * 400_000)          # 4x the input
-    # linear -> ~4x; quadratic -> ~16x. Assert well under quadratic. Guard the
-    # denominator against a near-zero small time on a fast machine.
-    if small > 0.005:
-        assert big / small < 8.0, f"scaling {big/small:.1f}x for 4x input looks quadratic"
+    against a future edit reintroducing a find()-to-EOF-per-position regression.
+
+    Measured robustly: a warm-up pass, gc disabled, the minimum of five samples
+    per size on time.perf_counter, and the per-doubling ratio (linear 2x,
+    quadratic 4x) at three sizes -- never one 4x ratio over a near-zero
+    denominator. A single 4x ratio over an ~18 ms small sample read 8.6x on
+    a capacity-constrained macOS runner (2026-12-28) while the code under
+    test was unchanged."""
+    import gc
+    _blank_rust_literals('r#"' * 50_000)   # warm-up: byte-codes, caches, allocator
+
+    def _min_time(payload):
+        best = float("inf")
+        for _ in range(5):
+            t = time.perf_counter()
+            _blank_rust_literals(payload)
+            best = min(best, time.perf_counter() - t)
+        return best
+
+    gc.collect()
+    gc.disable()
+    try:
+        t100, t200, t400 = (_min_time('r#"' * n) for n in (100_000, 200_000, 400_000))
+    finally:
+        gc.enable()
+    # Guard the denominators against a near-zero measurement on a fast machine.
+    assert t100 > 0.002, f"measurement floor too low ({t100 * 1e3:.1f} ms); enlarge the sizes"
+    for label, ratio in (("100k->200k", t200 / t100), ("200k->400k", t400 / t200)):
+        # linear -> 2x, quadratic -> 4x; 3.2x is well under quadratic with margin
+        assert ratio < 3.2, f"scaling {ratio:.2f}x on doubling ({label}) looks superlinear"
 
 
 def _calls(t):
