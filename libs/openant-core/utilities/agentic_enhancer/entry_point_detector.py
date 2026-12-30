@@ -197,6 +197,205 @@ ROUTE_ATTRIBUTE_PATTERNS = [
     # case-insensitive class names, since PHP class names are case-insensitive.
     r'#\[[^\]]*\b(Route|Get|Post|Put|Delete|Patch|Options|Head)\b',
 ]
+# #729 (leg 2): the Ruby-only stdin heuristics, matched on Ruby units only.
+RUBY_ONLY_INPUT_PATTERNS = [
+    r'\bgets\b',
+]
+
+
+
+# #729 (leg 1): Swift framework-invoked delegate hooks (the AppKit/UIKit
+# application- and scene-lifecycle families first) are STRUCTURAL entry
+# points. The framework — not the parsed repo — invokes them
+# (the same membership this list grants a route handler), so a Swift app's
+# lifecycle roots must not depend on a tier-gated LLM signal (#345 pinned the
+# promotion tier at "high"): when a lifecycle seed's signal flips or is not
+# emitted under prompt drift the seed prunes with its whole closure.
+#
+# THE FAMILY RULE (r1-F1, the over-seed rule applied to the first-seed
+# hazard): a hand-list of hooks is partial by construction, and a PARTIAL
+# list is worse than none — at base a Swift app with no other seed hit the
+# zero-seed keep-all net (every unit kept, loudly); with a partial list the
+# covered hooks become the FIRST seeds, the net is suppressed, and every
+# UNCOVERED hook (application(_:open:options:) — a deep-link URL — the push
+# and background-fetch selectors, the whole scene-cycle family
+# sceneDidBecomeActive/sceneWillEnterForeground/...) is pruned as an orphan
+# with its closure (an executed differential: 8/8 kept at base vs 2/8 at
+# the partial list, the deep-link sink among the pruned). So the rule is
+# the delegate selector FAMILY, over-seeding in the protected direction:
+# a Swift method named exactly ``application`` or ``scene`` (any argument
+# labels — every such selector on UIApplicationDelegate /
+# NSApplicationDelegate / UISceneDelegate is framework-invoked) or whose
+# name starts with ``application`` / ``scene`` (the lifecycle callbacks
+# and the AppKit delegate queries alike). A same-named method that is not a
+# delegate hook is a rare, cheap over-seed; a missed hook is a silent prune.
+# Scoped to Swift units (a language field if an extractor ever emits one,
+# else the file extension) so another language is never seeded. The
+# class-level ``@UIApplicationMain`` / ``@main`` attributes ride no method
+# row (the extractor's shape); a ``static func main()`` under ``@main``
+# already seeds through ``name:main``.
+SWIFT_FRAMEWORK_HOOK_PREFIXES = (
+    # the UIApplicationDelegate / NSApplicationDelegate / UISceneDelegate families
+    'application', 'scene',
+    # r2-F1: the other externally-invoked root families — the push-tap
+    # router and notification settings (UNUserNotificationCenterDelegate),
+    # the VoIP push registry (PKPushRegistryDelegate), the window-scene
+    # geometry / quick-action hooks (UIWindowSceneDelegate)
+    'userNotificationCenter', 'pushRegistry', 'windowScene',
+)
+SWIFT_FRAMEWORK_HOOK_EXACT_NAMES = frozenset({
+    # the delegate selectors proper: application(_:...), scene(_:...), and
+    # the r2-F1 root families whose selector IS the bare name with labels
+    # after it: userNotificationCenter(_:...), pushRegistry(_:...),
+    # windowScene(_:...)
+    'application', 'scene',
+    'userNotificationCenter', 'pushRegistry', 'windowScene',
+})
+# r3-F1: two r2-F1 roots are generic verb-phrases in Swift (a user class's
+# own ``didReceive(frame:)`` delegate or ``beginRequest(url:)`` HTTP client
+# is a FALSE first seed in a zero-seed library — it flips the keep-all net to
+# a silent prune), so they seed only on the framework selector's own
+# argument labels: NSExtensionRequestHandling.beginRequest(with:) and
+# UNNotificationServiceExtension.didReceive(_:withContentHandler:). A row
+# without the signature key is unknown and seeds (the over-seed direction).
+SWIFT_FRAMEWORK_HOOK_LABELED_NAMES = {
+    'beginRequest': (['with'],),
+    'didReceive': (['_', 'withContentHandler'],),
+}
+
+
+def _is_swift_unit(func_data: Dict) -> bool:
+    """Swift unit: a ``language`` field when an extractor emits one, else the
+    extension (the live producer today — no parser sets a language key)."""
+    language = func_data.get('language')
+    if isinstance(language, str) and language:
+        return language.lower() == 'swift'
+    path = func_data.get('file_path') or func_data.get('filePath') or ''
+    return str(path).lower().endswith('.swift')
+
+
+def is_swift_framework_hook(func_data: Dict) -> bool:
+    """#729: a Swift framework-invoked delegate method, by the selector family.
+
+    A method named exactly ``application`` / ``scene`` / ``userNotificationCenter`` /
+    ``pushRegistry`` / ``windowScene`` / ``beginRequest`` / ``didReceive`` is a
+    delegate selector — every such selector takes the
+    framework object as an argument, so a row that reports its parameters
+    and reports NONE is a computed-property accessor the extractor emits as a
+    method row (``var scene: SCNScene`` — r2-F2), never a hook; a row without
+    the key is unknown and seeds (the over-seed direction). A name starting
+    with a family prefix followed by an UpperCase continuation is a lifecycle
+    or delegate callback (``applicationDidFinishLaunching``,
+    ``sceneDidBecomeActive``, ``userNotificationCenter(_:willPresent:)``);
+    'scenery' is not. 'applicationLog' (the prefix + an UpperCase
+    continuation) IS seeded as an over-seed: a non-delegate method so named
+    is rare and cheap beside a missed root, which is a silent prune.
+    """
+    if not _is_swift_unit(func_data):
+        return False
+    name = func_data.get('name') or ''
+    if not isinstance(name, str) or not name:
+        return False
+    # (the final audit's C729-02, r6-F1's correction) the extractor emits a
+    # computed-property accessor as a method row whose ``code`` is the getter
+    # body — never a declaration of THIS method; a real hook row's code is its
+    # own declaration, modifiers and attributes included (``override func``,
+    # ``@objc func``, ``@MainActor func``, ``public func``), so the test is
+    # name-anchored: the row's code must DECLARE ``func <name>``. Applied to
+    # every branch (a ``var sceneCount: Int`` getter is not a root under the
+    # prefix rule either); a row without code is unknown and seeds.
+    # A comment may sit between ``func`` and the name or between the name and
+    # its parenthesis (the delta audits' C729-D01 and D04) — the declaration
+    # match skips block and line comments at both boundaries and across lines.
+    code = func_data.get('code')
+    # Each comment is matched with a tempered body (`(?:(?!\*/).)*`) so a
+    # run of comments cannot partition in exponentially many ways (r8-F1:
+    # the lazy-dot form backtracked exponentially on a failed match); nested
+    # block comments — a rare Swift feature — are then not skipped (a false
+    # negative on that shape only, disclosed). ``\bfunc\b`` keeps
+    # ``funcscene(`` from reading as a declaration of ``scene``.
+    _c = r'(?:(?:(?s:/\*(?:(?!\*/).)*\*/)|//[^\n]*+)\s*)*'
+    if isinstance(code, str) and not re.search(
+            r'\bfunc\b\s*' + _c + re.escape(name) + r'\s*' + _c + r'[({<]', code):
+        return False
+    if name in SWIFT_FRAMEWORK_HOOK_EXACT_NAMES or name in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES:
+        signature = func_data.get('signature')
+        if name in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES and isinstance(signature, (list, tuple)):
+            labels = [str(x) for x in signature]
+            if labels not in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES[name]:
+                return False
+        for key in ('parameters', 'signature'):
+            if key in func_data:
+                params = func_data.get(key) or []
+                if not isinstance(params, (list, tuple)) or len(params) == 0:
+                    return False
+        return True
+    for prefix in SWIFT_FRAMEWORK_HOOK_PREFIXES:
+        if name.startswith(prefix):
+            rest = name[len(prefix):len(prefix) + 1]
+            if rest and rest.isupper():
+                return True
+    return False
+
+
+def _strip_ruby_comments(code: str) -> str:
+    """#729 (the final audit's C729-03 and its delta findings): Ruby's own
+    comments before the bare-gets match — quote-aware ACROSS lines. A ``#``
+    outside a string literal starts a comment to the end of the line (a real
+    ``gets`` before it keeps its match, a comment-only ``gets`` loses it); a
+    ``#`` inside a single- or double-quoted string is literal text and keeps
+    the rest of the line (``marker = "#"; gets``, ``"#{gets}"``), and the
+    quote state carries across lines, so an interpolation on its own line
+    inside a multi-line string (``"\n#{gets}\n"``) keeps its seed (the delta
+    audit's C729-D02: a per-line reset read that ``#`` as a comment).
+    Residual over-strips (false negatives, rare): a ``#`` inside a regex
+    literal (``/ # /``), a ``%w``/``%Q``/``%r`` literal, a ``?#`` character
+    literal or a nested quote inside an interpolation is read as a comment
+    start — a ``gets`` after it on that line is missed. Residual over-seeds
+    (never a prune): an unterminated quote (an apostrophe in prose, a heredoc
+    body) keeps every following line until a quote closes it, so a comment
+    ``gets`` after it still seeds; ``=begin``/``=end`` blocks are not
+    stripped. No corpus shows any of these shapes."""
+    if not isinstance(code, str):
+        return code
+    out = []
+    quote = None
+    for line in code.splitlines():
+        cut = None
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if quote:
+                if ch == '\\':
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+            elif ch in ('"', "'"):
+                quote = ch
+            elif ch == '#':
+                cut = i
+                break
+            i += 1
+        out.append(line if cut is None else line[:cut])
+    return "\n".join(out)
+
+
+def _is_ruby_unit(func_data: Dict) -> bool:
+    """#729: a Ruby unit, by the language field or the file extension."""
+    language = func_data.get('language')
+    if isinstance(language, str) and language:
+        return language.lower() == 'ruby'
+    path = func_data.get('file_path') or func_data.get('filePath') or ''
+    p = str(path).lower()
+    # the extension-less Ruby files too (a Rakefile carries no suffix; no
+    # scanner admits them today, but a seed must never be dropped by a naming
+    # accident if one ever does). No ``bin/`` directory rule: a nested bin/ of
+    # any language (Cargo's src/bin/*.rs) would re-admit the comment over-seed.
+    return (p.endswith(('.rb', '.rake', '.gemspec'))
+            or p.rsplit('/', 1)[-1] in ('rakefile', 'gemfile', 'appraisals', 'berksfile',
+                                         'thorfile', 'guardfile', 'podfile', 'fastfile'))
+
 
 # Code patterns indicating direct user input sources
 USER_INPUT_PATTERNS = [
@@ -222,7 +421,21 @@ USER_INPUT_PATTERNS = [
     # `if __FILE__ == $0` guard (the sink lives in a `function` unit, so it must
     # be seeded by this check, not only the module_level check). Mirrors sys.argv.
     r'\bARGV\b',
-    r'\bgets\b',
+    # #729 (leg 2): Ruby's bare Kernel#gets is seeded on RUBY units only (the
+    # Ruby-only list below); everywhere else the C library call form
+    # ``gets`` followed by ``(`` — a real stdin read — is the seed: the
+    # designator, then any run of closing parentheses (a parenthesized
+    # designator, nested or spaced), block comments (tempered) and line
+    # comments, then the call parenthesis (the delta audits' C729-01, D03 and
+    # D04 forms). The block body is tempered and the line body possessive, and
+    # the iteration carries no trailing whitespace, so a run of comments —
+    # separated or not, a slash banner included — cannot partition in
+    # exponentially many ways (r13-F1/F2; the Swift declaration match has the
+    # same shape). The bare word used to be
+    # matched on every language's raw code, so the English verb in a comment
+    # of any language seeded the unit (the documented accident; three live
+    # comment-word hits in the swift-jpeg corpus).
+    r'\bgets(?:\s*\)|\s*(?:(?s:/\*(?:(?!\*/).)*\*/)|//[^\n]*+))*\s*\(',
     r'\bSTDIN\b',
     r'\$stdin\b',
     r'\bENV\s*(\[|\.(fetch|values_at|dig|to_h|slice)\b)',
@@ -346,11 +559,13 @@ MODULE_LEVEL_INPUT_PATTERNS = [
     # Ruby file-scope scripts (bin/ executables, Rakefiles): CLI args, stdin and
     # env reads that run on load, so a module_level unit carrying them is a
     # user-input entry point.
+    # (#729 leg 2 — the bare ``gets`` moved to the Ruby-only list: the
+    # documented over-seed from comments of any language)
     r'\bARGV\b',
     r'\bSTDIN\b',
     r'\$stdin\b',
-    r'\bgets\b',
     r'\bENV\[',
+    r'\bgets(?:\s*\)|\s*(?:(?s:/\*(?:(?!\*/).)*\*/)|//[^\n]*+))*\s*\(',
 ]
 
 
@@ -395,6 +610,8 @@ class EntryPointDetector:
         self._input_patterns = [
             re.compile(p) for p in USER_INPUT_PATTERNS
         ]
+        # #729: the Ruby-only bare-gets heuristics, applied to Ruby units only
+        self._ruby_only_input_patterns = [re.compile(p) for p in RUBY_ONLY_INPUT_PATTERNS]
         self._module_input_patterns = [
             re.compile(p) for p in MODULE_LEVEL_INPUT_PATTERNS
         ]
@@ -490,12 +707,32 @@ class EntryPointDetector:
                 break  # One decorator match is enough
 
         # Check 3: Code contains user input patterns
+        # #729 (leg 1): a Swift lifecycle hook is a STRUCTURAL entry point —
+        # the framework invokes it, so it never depends on a tier-gated
+        # LLM signal surviving a prompt change
+        if is_swift_framework_hook(func_data):
+            reasons.append('name:swift_framework_hook')
         code = func_data.get('code', '')
+        # The general patterns read RAW code on every language (r16-F2): the
+        # comment strip's over-strip residual (a ``#`` inside a regex, ``%w``,
+        # ``?#`` or a nested interpolation quote) would otherwise turn a real
+        # read after it on the same line into a lost seed — a prune, the one
+        # direction this file forbids. The price is an over-seed: a Ruby
+        # comment carrying a call form (``# gets() reads``) still seeds
+        # through the C pattern (disclosed; never a prune).
         for pattern in self._input_patterns:
             match = pattern.search(code)
             if match:
                 reasons.append(f'input_pattern:{match.group(0)[:30]}')
                 break  # One input pattern is enough
+        # #729 (leg 2): Ruby's bare Kernel#gets, on Ruby units only (r15-F3:
+        # only when the general loop found nothing — one input reason a unit)
+        if _is_ruby_unit(func_data) and not any(r.startswith('input_pattern:') for r in reasons):
+            for pattern in self._ruby_only_input_patterns:
+                match = pattern.search(_strip_ruby_comments(code))
+                if match:
+                    reasons.append(f'input_pattern:{match.group(0)[:30]}')
+                    break
 
         # Check 4: Module-level code with input patterns
         if unit_type == 'module_level':
@@ -503,6 +740,12 @@ class EntryPointDetector:
                 if pattern.search(code):
                     reasons.append('module_level_with_input')
                     break
+            # #729 (leg 2): Ruby's bare gets at module level, Ruby units only
+            if _is_ruby_unit(func_data):
+                for pattern in self._ruby_only_input_patterns:
+                    if pattern.search(_strip_ruby_comments(code)):
+                        reasons.append('module_level_with_input')
+                        break
 
         return reasons
 
