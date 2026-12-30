@@ -130,9 +130,13 @@ func TestDeleteWaitsForRunner(t *testing.T) {
 	case <-time.After(150 * time.Millisecond):
 	}
 	close(job.done) // runner finished
+	// The ceiling only a real hang trips: after `done`, the handler removes the
+	// job directory, and on a slow (Windows) runner that disk work outlived a 2s
+	// ceiling (2026-12-28, unchanged code). The lower-bound check above is the
+	// deterministic half; this one must not encode a disk-speed assumption.
 	select {
 	case <-returned:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("delete did not return after done closed")
 	}
 	if _, err := os.Stat(filepath.Join(s.outDir, job.ID)); !os.IsNotExist(err) {

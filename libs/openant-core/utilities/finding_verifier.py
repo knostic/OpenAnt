@@ -41,7 +41,7 @@ from typing import Callable, Optional
 from .context_enhancer import _build_error_info, _summary_error_bucket
 from .llm_client import (TokenTracker, error_path_turn,
                          get_global_tracker, incomplete_markers,
-                         turn_has_spend, unpriced_kinds_from)
+                         turn_has_spend, unpriced_kinds_from, usage_cost, usage_tokens)
 from .llm import (
     LLMRateLimitError,
     Message,
@@ -286,6 +286,42 @@ def _cp_verify_source_drift(cp_data: dict, current_sha: "str | None") -> bool:
     if not recorded:
         return False
     return recorded != current_sha
+
+
+def _merge_prior_usage(prior, usage) -> dict | None:
+    """#727: a retried unit's checkpoint usage is CUMULATIVE across attempts.
+
+    The resume reader folds every persisted row's usage into the tracker at
+    the start of a resume (correct within that resume), and a retry then
+    SAVES its row under the same key — a row built from the current result
+    only replaces the prior attempt's record, so the NEXT resume orphans it
+    (the #609 class the agentic enhance fixed with ``prior_spend``). Both
+    writers merge the prior row's usage into the retried row through this
+    one helper: the three numbers sum, both unpriced kinds union, and the
+    block is written only when the merged record has spend (the F661-3
+    predicate — a zero-token retry after a billed failure keeps the
+    failure's dollars). ``prior`` is the loaded row's usage block (any
+    shape); ``usage`` is this attempt's per-unit record. None when nothing
+    was ever spent.
+    """
+    prior = prior if isinstance(prior, dict) else {}
+    usage = usage if isinstance(usage, dict) else {}
+    # the shared readers: a hostile prior value never aborts the writer
+    # nor fabricates a figure (a non-finite or negative cost reads as zero)
+    merged = {
+        "input_tokens": usage_tokens(prior.get("input_tokens")) + usage_tokens(usage.get("input_tokens")),
+        "output_tokens": usage_tokens(prior.get("output_tokens")) + usage_tokens(usage.get("output_tokens")),
+        "cost_usd": round(usage_cost(prior.get("cost_usd")) + usage_cost(usage.get("cost_usd")), 6),
+    }
+    _p_u, _p_c = unpriced_kinds_from(prior)
+    _n_u, _n_c = unpriced_kinds_from(usage)
+    if not turn_has_spend(merged, unpriced=_p_u + _n_u, unpriced_cache=_p_c + _n_c):
+        return None
+    if _p_u or _n_u:
+        merged["unpriced_models"] = sorted(set(_p_u) | set(_n_u))
+    if _p_c or _n_c:
+        merged["unpriced_cache_models"] = sorted(set(_p_c) | set(_n_c))
+    return merged
 
 
 def _resolve_stage1_finding(result: dict) -> str:
@@ -902,9 +938,16 @@ class FindingVerifier:
         # — their cost was already spent in a prior run)
         for _key, _cp in checkpointed.items():
             _cp_usage = _cp.get("usage", {})
-            _summary_input_tokens += _cp_usage.get("input_tokens", 0)
-            _summary_output_tokens += _cp_usage.get("output_tokens", 0)
-            _summary_cost_usd += _cp_usage.get("cost_usd", 0.0)
+            # #727 (r4-F2): a usage block that is not an object is no usage
+            # block (the single-shot fold's guard, mirrored)
+            if not isinstance(_cp_usage, dict):
+                _cp_usage = {}
+            # #727 (r3-F1): the shared readers — a hostile prior value never
+            # aborts the resume nor poisons the totals (a non-finite or
+            # negative cost reads as zero)
+            _summary_input_tokens += usage_tokens(_cp_usage.get("input_tokens"))
+            _summary_output_tokens += usage_tokens(_cp_usage.get("output_tokens"))
+            _summary_cost_usd += usage_cost(_cp_usage.get("cost_usd"))
             # #216 + #626: restore BOTH incomplete-cost kinds per unit,
             # through the one reader that knows which keys carry them.
             _u, _c = unpriced_kinds_from(_cp_usage)
@@ -1036,11 +1079,11 @@ class FindingVerifier:
         if workers <= 1:
             self._verify_batch_sequential(
                 results_to_verify, code_by_route, progress_callback, checkpoint,
-                summary_callback=_summary_callback)
+                summary_callback=_summary_callback, prior_rows=checkpointed)
         else:
             self._verify_batch_parallel(
                 results_to_verify, code_by_route, progress_callback, workers, checkpoint,
-                summary_callback=_summary_callback)
+                summary_callback=_summary_callback, prior_rows=checkpointed)
 
         # Write final summary with phase="done"
         if checkpoint is not None:
@@ -1141,8 +1184,13 @@ class FindingVerifier:
         return route_key, detail, unit_elapsed, worker, usage
 
     def _verify_batch_sequential(self, results, code_by_route, progress_callback,
-                                 checkpoint=None, summary_callback=None):
-        """Verify all results sequentially."""
+                                 checkpoint=None, summary_callback=None, prior_rows=None):
+        """Verify all results sequentially.
+
+        ``prior_rows`` (#727): the checkpoint rows loaded at the start of
+        this resume, keyed the way the writers key their saves — the prior
+        attempt's record a retried row must keep.
+        """
         try:
             for i, result in enumerate(results):
                 route_key = result.get("route_key", "unknown")
@@ -1168,8 +1216,12 @@ class FindingVerifier:
                     # unbounded waste).
                     if result.get("error"):
                         cp_data["error"] = result["error"]
-                    if usage:
-                        cp_data["usage"] = usage
+                    # #727: a retried row keeps the prior attempt's spend
+                    # (the loaded row's usage merged with this attempt's)
+                    _merged_usage = _merge_prior_usage(
+                        ((prior_rows or {}).get(key) or {}).get("usage"), usage)
+                    if _merged_usage:
+                        cp_data["usage"] = _merged_usage
                     checkpoint.save(key, cp_data)
                 if summary_callback:
                     summary_callback(detail, usage=usage,
@@ -1188,8 +1240,12 @@ class FindingVerifier:
             raise
 
     def _verify_batch_parallel(self, results, code_by_route, progress_callback, workers,
-                                checkpoint=None, summary_callback=None):
-        """Verify all results in parallel using ThreadPoolExecutor."""
+                                checkpoint=None, summary_callback=None, prior_rows=None):
+        """Verify all results in parallel using ThreadPoolExecutor.
+
+        ``prior_rows`` (#727): the checkpoint rows loaded at the start of
+        this resume (see the sequential writer).
+        """
         executor = ThreadPoolExecutor(max_workers=workers)
         future_to_result = {}
         for result in results:
@@ -1213,8 +1269,12 @@ class FindingVerifier:
                     # checkpoint (see the sequential writer's note).
                     if result.get("error"):
                         cp_data["error"] = result["error"]
-                    if usage:
-                        cp_data["usage"] = usage
+                    # #727: a retried row keeps the prior attempt's spend
+                    # (the loaded row's usage merged with this attempt's)
+                    _merged_usage = _merge_prior_usage(
+                        ((prior_rows or {}).get(key) or {}).get("usage"), usage)
+                    if _merged_usage:
+                        cp_data["usage"] = _merged_usage
                     checkpoint.save(key, cp_data)
                 if summary_callback:
                     summary_callback(detail, usage=usage,
