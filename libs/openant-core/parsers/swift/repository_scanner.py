@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional
 
 from core.repo_walk import ExcludedDirRecorder, walk_repository
-from utilities.file_io import write_json
+from utilities.file_io import UnsafeRepoFile, read_repo_file, write_json
 from utilities.path_filters import should_exclude_directory
 
 
@@ -45,6 +45,61 @@ class RepositoryScanner:
     # ordinary names like ``latest``/``contest``/``fastest.swift`` as tests. The
     # dominant Swift/XCTest conventions are a ``Tests``/``UITests`` directory and a
     # ``FooTests.swift`` / ``FooTest.swift`` / ``FooSpec.swift`` filename.
+    # #734: the SwiftPM manifest at the scan root is a dependency manifest, not
+    # application source — it became 64 units on one campaign run. Two facts
+    # establish a manifest, never its name alone: the root position AND the
+    # ``// swift-tools-version:`` comment on the first non-whitespace line,
+    # matched case-insensitively as SwiftPM's own parser does (read through
+    # the bounded reader — a manifest is never executed and a special file
+    # never blocks). SwiftPM before 6.0 requires the comment there; a 6.0+
+    # manifest may carry it on a later line and is then KEPT — like a file
+    # with a manifest's name under a directory, or at the root without the
+    # comment (ordinary source of a non-SwiftPM project), the over-seed
+    # direction, never an under-scan; nested packages' manifests are kept too.
+    # The executable build logic (``Plugins/*.swift``, ``Sources/*.swift``)
+    # stays in scope — unlike a data manifest (package.json, go.mod), the
+    # SwiftPM DSL is code, and this is a cost ruling on it, not a precedent for
+    # build.rs/build.zig.
+    MANIFEST_PREFIX = "swift-tools-version:"
+
+    @classmethod
+    def _is_manifest(cls, relative_path: str, entry) -> bool:
+        """The scan root's ``Package.swift`` or version-specific manifest
+        (``Package@swift-5.9.swift``, one to three numeric parts) whose first
+        line carries the SwiftPM tools-version comment."""
+        if "/" in relative_path:
+            return False
+        name = entry.name
+        if name != "Package.swift":
+            if not (name.startswith("Package@swift-") and name.endswith(".swift")):
+                return False
+            parts = name[len("Package@swift-"):-len(".swift")].split(".")
+            if not (1 <= len(parts) <= 3 and all(part.isascii() and part.isdigit() for part in parts)):
+                return False
+        try:
+            head = read_repo_file(entry, max_bytes=256, oversize="truncate")
+        except (UnsafeRepoFile, OSError, UnicodeDecodeError):
+            return False
+        if head is None:
+            return False
+        stripped = head.lstrip()
+        if not stripped.startswith("//"):
+            return False
+        after_marker = stripped[2:].lstrip().lower()
+        if not after_marker.startswith(cls.MANIFEST_PREFIX):
+            return False
+        # the directive carries an ASCII ``major.minor`` tools version (``5.9``,
+        # ``6.0``, ``6.0.1``), the shape SwiftPM's own version regex requires; a
+        # bare, garbage or non-ASCII version is not a manifest SwiftPM would
+        # load — kept, like every other ambiguous shape
+        version = after_marker[len(cls.MANIFEST_PREFIX):].lstrip().split()
+        if not version:
+            return False
+        parts = version[0].split(".")
+        if len(parts) < 2:
+            return False
+        return all(p.isascii() and p.isdigit() for p in parts[:2])
+
     TEST_DIR_NAMES = {"test", "tests", "spec", "specs", "uitests", "unittests"}
     TEST_FILE_PREFIXES = ("test_", "spec_")
     # Underscore-anchored suffixes are matched case-INSENSITIVELY (the `_` is the
@@ -97,6 +152,11 @@ class RepositoryScanner:
             # the extension .SWIFT/.Swift; skipping those silently loses files.
             if not entry.name.lower().endswith(".swift"):
                 return
+            if self._is_manifest(relative_path, entry):
+                # #734: the manifest is excluded like a generated input, and
+                # counted so the exclusion is never silent
+                stats["manifests_skipped"] = stats.get("manifests_skipped", 0) + 1
+                return
             if self.skip_tests and self._is_test_file(relative_path):
                 return
             try:
@@ -148,6 +208,8 @@ class RepositoryScanner:
                 "excluded_dir_names": stats.get("excluded_dir_names", {}),
                 "excluded_dir_examples": stats.get("excluded_dir_examples", {}),
                 "excluded_dir_names_overflow": stats.get("excluded_dir_names_overflow", 0),
+                # #734: the manifests skipped as generated input, never silent
+                "manifests_skipped": stats.get("manifests_skipped", 0),
             },
         }
 
