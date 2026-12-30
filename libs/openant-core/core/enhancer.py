@@ -313,16 +313,21 @@ def enhance_dataset(
             phase_baseline=_phase_baseline,
         )
     elif mode == "single-shot":
-        # NOTE: single-shot enhance performs NO add_prior_usage injection
-        # (no checkpoint restore on this path) — its baseline was already
-        # correct pre-#281; no holder threading needed (wave catch: threading
-        # it anyway was dead code).
+        # #727: the single-shot path DOES restore completed units from the
+        # checkpoint dir, and it now folds their persisted usage into the
+        # tracker (add_prior_usage under the F661-3 spend predicate) — so
+        # the #281 baseline holder is threaded exactly as on the agentic
+        # path and refreshed AFTER that injection. (The earlier NOTE here
+        # said this path performs no injection and its baseline was already
+        # correct: true only for THIS run's fresh spend — the restored
+        # units' historical spend was dropped whole.)
         enhanced = enhancer.enhance_dataset(
             dataset,
             progress_callback=_on_unit_done,
             workers=workers,
             checkpoint_path=checkpoint_path,
             restored_callback=_on_restored,
+            phase_baseline=_phase_baseline,
         )
     else:
         raise ValueError(f"Unknown enhancement mode: {mode}. Use 'agentic' or 'single-shot'.")
@@ -390,6 +395,8 @@ def enhance_dataset(
         # stale-restored intersections (present-only; None on a fresh run
         # or when nothing dropped).
         resume_delta=getattr(enhancer, "_resume_delta", None),
+        # #724: the stale restores this resume refused (present-only)
+        source_changed_not_restored=getattr(enhancer, "_source_stale", 0) or 0,
         # #739: the stamped selection mode (empty = no limit ran)
         limit_mode=_limit_mode,
         usage=usage,

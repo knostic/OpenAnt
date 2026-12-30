@@ -20,6 +20,7 @@ Usage:
 """
 
 import importlib
+import math
 import sys
 import threading
 from typing import NamedTuple
@@ -433,8 +434,66 @@ def unpriced_kinds_from(usage) -> tuple[list[str], list[str]]:
     """
     if not isinstance(usage, dict):
         return [], []
-    return (list(usage.get("unpriced_models") or []),
-            list(usage.get("unpriced_cache_models") or []))
+    # #727 (r4-F3): a hostile marker value never aborts a resume nor
+    # fabricates ids — only a list/tuple/set of non-empty strings is read
+    # (a bare string is NOT split into characters, a number is not iterated)
+    def _kinds(value):
+        if not isinstance(value, (list, tuple, set)):
+            return []
+        return [m for m in value if isinstance(m, str) and m]
+    return (_kinds(usage.get("unpriced_models")),
+            _kinds(usage.get("unpriced_cache_models")))
+
+
+def usage_number(value) -> float:
+    """Read one persisted usage number without ever raising (#727).
+
+    A resume folds numbers a prior run — or a foreign tool — wrote to disk.
+    A hostile value (``"abc"``, a list, a bool, NaN) must neither abort the
+    whole resume nor fabricate a figure: an int/float is returned as is
+    (bool excluded — ``True`` is a flag, not a token count), a numeric
+    string is parsed (``"0.5"`` is a cost some writers emit), and anything
+    else — including a non-finite cost, which would poison every total it
+    reaches — reads as the honest zero. An int is returned as the int
+    itself (a token count beyond float range is still that count).
+    """
+    if isinstance(value, bool):
+        return 0.0
+    if isinstance(value, int):
+        return value          # an int is always finite — kept verbatim, however large
+    try:
+        num = float(value) if isinstance(value, float) else float(str(value).strip())
+    except (ValueError, TypeError, OverflowError):
+        # a non-numeric string, a container, or a number beyond float range
+        return 0.0
+    return num if math.isfinite(num) else 0.0
+
+
+def usage_tokens(value) -> int:
+    """The token-count reader: ``usage_number`` as a non-negative int (#727).
+
+    A token count is never negative; a hostile negative persisted value must
+    not cancel another row's legitimate spend in a fold (100 + (-100) would
+    read as "nothing was spent" and the whole history would be dropped).
+    """
+    return max(0, int(usage_number(value)))
+
+
+def usage_cost(value) -> float:
+    """The cost reader: ``usage_number`` as a finite, non-negative float (#727).
+
+    A cost is accumulated into a float total, so an int beyond float range
+    (a hostile JSON literal — no producer writes one) would overflow the
+    addition; it reads as zero here, while a token count keeps its int.
+    A cost is never negative (no provider reports one), so a hostile
+    negative reads as zero too — it must not cancel a legitimate
+    cache-only row's spend in a fold.
+    """
+    try:
+        num = float(usage_number(value))
+    except OverflowError:
+        return 0.0
+    return num if math.isfinite(num) and num >= 0.0 else 0.0
 
 
 def turn_has_spend(usage=None, *, input_tokens=None, output_tokens=None,

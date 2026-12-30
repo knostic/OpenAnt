@@ -17,7 +17,8 @@ glob-bearing call would silently re-arm it. These tests pin it.
 
 Two layers, deliberately:
 
-1. A DYNAMIC probe (primary) -- instrument ``minimatch`` and run the real
+1. A DYNAMIC probe (primary) -- instrument ``minimatch`` (both entry points:
+   the module function and ``Minimatch.prototype.match``) and run the real
    analyzer on a fixture, asserting zero invocations. It is immune to how the
    call is spelled, and it carries a POSITIVE CONTROL so a probe that silently
    stopped working cannot pass as "zero calls".
@@ -70,6 +71,25 @@ try {
     throw new Error('minimatch export is not a function');
   }
   mm.minimatch = function (...a) { calls += 1; return orig.apply(this, a); };
+  // The matcher has TWO entry points and the boundary must see both. The
+  // module function above is what @ts-morph/common <= 0.29.x called
+  // (`minimatch.minimatch(path, pattern)`); since 0.30.0 it never calls it
+  // and instead does `new Minimatch(p)` once per pattern, then
+  // `mm.match(path)` per path -- so a probe wrapping only the function reads
+  // zero no matter how many globs are matched. Patch the PROTOTYPE rather
+  // than the `Minimatch` export: the interop namespace @ts-morph/common
+  // builds may capture the class binding, but every instance still resolves
+  // `match` through this one prototype object.
+  const Minimatch = mm.Minimatch;
+  if (typeof Minimatch !== 'function'
+      || typeof Minimatch.prototype.match !== 'function') {
+    throw new Error('Minimatch.prototype.match is not a function');
+  }
+  const origMatch = Minimatch.prototype.match;
+  Minimatch.prototype.match = function (...a) {
+    calls += 1;
+    return origMatch.apply(this, a);
+  };
   process.on('exit', () => {
     try { fs.writeFileSync(out, String(calls)); } catch (e) {}
   });
@@ -86,7 +106,14 @@ const dir = process.env.OPENANT_MINIMATCH_PROBE_DIR;
 const { Project } = require(require.resolve('ts-morph', { paths: [dir] }));
 const p = new Project({ compilerOptions: { allowJs: true, noResolve: true } });
 p.addSourceFileAtPath(process.argv[2]);
-p.getSourceFiles("**/*.ts");
+// The pattern must be one the matcher cannot shortcut. Since
+// @ts-morph/common 0.30.0, `compileSimpleGlobPattern` answers "simple"
+// patterns (literals, `*`, `?`, `**`) itself and only falls back to the
+// matcher for awkward paths -- so `**/*.ts` can reach minimatch ZERO times
+// and makes a useless control. A brace/extglob pattern is rejected by that
+// fast path, so it always goes through the matcher (via `new Minimatch` on
+// 0.30+, via the module function on 0.29.x -- the probe wraps both).
+p.getSourceFiles("**/{a,b}*.ts");
 """
 
 _FIXTURE_TS = """export function greet(name: string): string {

@@ -235,6 +235,23 @@ def id_keyed_checkpoint_map(ckpt_dir: str) -> dict:
     return mapping
 
 
+def unit_source_sha(unit: dict) -> str | None:
+    """#724: the content term of a unit checkpoint's identity — a digest of
+    the unit's source body AS THE ENHANCER RECEIVED IT (``code.primary_code``,
+    the assembled text the enhancer is about to analyse; a bare-string
+    ``code`` is hashed as given). Recorded in the checkpoint at save time
+    and compared on resume: a checkpoint whose recorded digest differs from
+    the fresh unit's was written for another body and is not restored.
+    None when the unit carries no code to hash (the checkpoint then carries
+    no term and is restored as before — a legacy row, in effect).
+    """
+    code = unit.get("code") if isinstance(unit, dict) else None
+    body = code.get("primary_code") if isinstance(code, dict) else code
+    if not isinstance(body, str) or not body:
+        return None
+    return "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
 def analyze_result_is_error(res) -> bool:
     """Is an analyze-style ``result`` an error (retried, never adopted as complete)?
 
@@ -503,6 +520,7 @@ class StepCheckpoint:
         usage: dict | None = None,
         incomplete: int = 0,
         resume_delta: dict | None = None,
+        source_changed: int | None = None,
         not_analyzed: dict | None = None,
     ):
         """Write/overwrite _summary.json in checkpoint dir.
@@ -530,6 +548,14 @@ class StepCheckpoint:
                 falling) reads as repair otherwise. PRESENT-ONLY: None (or
                 an empty block — a fresh run, or nothing dropped) writes no
                 key.
+            source_changed: #724 — the count of checkpoints NOT restored on
+                this resume because the unit's source body differed from the
+                one the checkpoint was written for (the stale-restore class:
+                an edited function would otherwise get its OLD analysis
+                back). PRESENT-ONLY: None or 0 writes no key.
+            not_analyzed: #718 — the not-analyzed census (the filter/
+                truncation drops + the error reasons + the no-verdict
+                count). PRESENT-ONLY: None or an empty block writes no key.
         """
         self.ensure_dir()
         filepath = os.path.join(self.dir, SUMMARY_FILE)
@@ -549,6 +575,10 @@ class StepCheckpoint:
             # #802: present-only — the block appears exactly when a prior
             # run's rows fell out of this run's population.
             data["resume_delta"] = resume_delta
+        if source_changed:
+            # #724: present-only — names the stale restores this resume
+            # refused (the units were re-enhanced instead).
+            data["source_changed_not_restored"] = source_changed
         if not_analyzed:
             # #718: present-only — the not-analyzed census (the filter/
             # truncation drops + the error reasons + the no-verdict
@@ -652,6 +682,8 @@ class StepCheckpoint:
             # (agent_context for agentic, llm_context for single-shot). Legacy
             # agentic checkpoints omit context_key → default agent_context.
             ctx_key = data.get("context_key", "agent_context")
+            if not isinstance(ctx_key, str):
+                ctx_key = "agent_context"   # #727: a hostile key value reads under the default
             enhance_ctx = data.get(ctx_key, {})
             if isinstance(enhance_ctx, dict) and enhance_ctx.get("error"):
                 is_error = True

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .llm_client import (TokenTracker, get_global_tracker,
-                         incomplete_markers, turn_has_spend,
+                         incomplete_markers, turn_has_spend, usage_cost, usage_tokens,
                          unpriced_kinds_from)
 from .llm import (
     LLMAuthError,
@@ -410,6 +410,11 @@ Respond with JSON only:
 ```"""
 
 
+# #724: "write no source term" for _save_unit_checkpoint's source_sha
+# (None means "fall back to the run's map"; this object means "none at all")
+_NO_SOURCE_TERM = object()
+
+
 class ContextEnhancer:
     """
     Enhances static analysis output with LLM-identified context.
@@ -512,6 +517,16 @@ class ContextEnhancer:
             context_functions=context_functions
         )
 
+        # #727: the call's own spend rides the unit's context — the tracker's
+        # per-unit idiom the verifier uses (start / get_unit_usage), so the
+        # checkpoint writer can persist it and a resume can fold it. Before
+        # this the single-shot producer's spend lived only in the tracker's
+        # running totals: the checkpoint carried no usage block and a
+        # resume dropped every restored unit's history. (A harness may run
+        # the producer without a tracker: then there is no per-unit record
+        # to carry, and nothing is written — never an AttributeError.)
+        if self.tracker is not None:
+            self.tracker.start_unit_tracking()
         try:
             response = simple_text(self.binding, prompt, max_tokens=4096, tracker=self.tracker)
             analysis = self._parse_json_response(response)
@@ -566,6 +581,13 @@ class ContextEnhancer:
             self._log("error", f"Error enhancing unit", unit_id=function_id, error=str(e))
             unit["llm_context"] = self._get_default_context(error=_build_error_info(e))
 
+        # #727: billed on every path alike — a parsed reply, a parse failure
+        # after a billed call, a raise whose rejected call was recorded
+        # before the re-raise (#537); present-only under the ONE spend
+        # predicate (a cache-only call is real dollars at zero tokens).
+        _usage = self.tracker.get_unit_usage() if self.tracker is not None else None
+        if _usage and turn_has_spend(_usage):
+            unit["llm_context"]["usage"] = _usage
         return unit
 
     def enhance_dataset(
@@ -635,6 +657,12 @@ class ContextEnhancer:
             # scope / manual strays) as restored, inflating the #218 baseline
             # rebase and the skip set's counts — intersect with THIS dataset.
             _dataset_ids = {u.get("id") for u in units}
+            # #724: the content term — every unit's source body as this run
+            # received it, hashed BEFORE any restore or enhancement; a
+            # checkpoint written for another body is not restored.
+            from core.checkpoint import unit_source_sha
+            self._source_sha_by_id = {u.get("id"): unit_source_sha(u) for u in units}
+            self._source_stale = 0
             # #802: the kept-set delta — the census is the DIR (all rows,
             # completed AND errored), not the completed set: a FOREIGN
             # ERRORED row (a prior run's unfinished work whose unit left
@@ -658,6 +686,8 @@ class ContextEnhancer:
                 # dir; a mode switch between runs must not misclassify a
                 # prior-mode ERRORED row as completed).
                 _ctx_key = (_row or {}).get("context_key", "llm_context")
+                if not isinstance(_ctx_key, str):
+                    _ctx_key = "llm_context"
                 _ctx = (_row or {}).get(_ctx_key, {})
                 _dropped.append(
                     (_sid, isinstance(_ctx, dict) and bool(_ctx.get("error"))))
@@ -674,12 +704,17 @@ class ContextEnhancer:
                 processed_ids = processed_ids & _dataset_ids
             _ckpt_map = self._id_keyed_checkpoint_map(checkpoint_dir)
             # Restore llm_context for already-completed units.
+            _stale_source = set()
             for unit in units:
                 unit_id = unit.get("id")
                 if unit_id in processed_ids:
                     cp_file = _ckpt_map.get(unit_id)
                     if cp_file:
                         cp_data = read_json(cp_file)
+                        if not self._checkpoint_source_matches(cp_data, unit):
+                            # #724: written for another body — not restored
+                            _stale_source.add(unit_id)
+                            continue
                         restored_ctx = cp_data.get("llm_context", {})
                         # #321 (wave r1 finding 2): a checkpoint written by a
                         # pre-fix run (or the current release resuming a
@@ -696,6 +731,13 @@ class ContextEnhancer:
                         unit["llm_context"] = restored_ctx
                         if "code" in cp_data:
                             unit["code"] = cp_data["code"]
+            processed_ids -= _stale_source
+            self._source_stale = len(_stale_source)
+            if _stale_source:
+                self._log("info",
+                          f"{len(_stale_source)} checkpoint(s) not restored: the unit's source "
+                          "changed since the checkpoint was written (re-enhanced)",
+                          units=sorted(str(u) for u in _stale_source)[:20])
             if processed_ids:
                 self._log("info",
                           f"Restored {len(processed_ids)} already-processed units from checkpoints",
@@ -705,6 +747,63 @@ class ContextEnhancer:
                 # single-shot resume path needs this exactly as the agentic one.
                 if restored_callback:
                     restored_callback(len(processed_ids))
+
+        # #727: the restored rows' historical spend reaches the tracker — the
+        # agentic branch's resume rule, which this branch never had: the
+        # completed rows are adopted (their spend is this run's cost basis),
+        # the errored rows are re-attempted below and their spend is seeded
+        # as prior_spend so the overwrite keeps it (#609's rule). Before
+        # this a single-shot resume reported only the fresh units' spend.
+        _prior_spend: dict = {}
+        if checkpoint_dir:
+            _fold_in = _fold_out = 0
+            _fold_cost = 0.0
+            _fold_unpriced, _fold_unpriced_cache = set(), set()
+            for unit in units:
+                uid = unit.get("id", "unknown")
+                cp_file = _ckpt_map.get(uid)
+                if not cp_file:
+                    continue
+                try:
+                    cp_usage = read_json(cp_file).get("usage", {})
+                except (json.JSONDecodeError, OSError):
+                    continue
+                if not isinstance(cp_usage, dict):
+                    continue
+                # usage_tokens / usage_cost: a hostile prior value never aborts
+                # the resume nor fabricates a figure (a non-finite or negative
+                # cost reads as zero; a negative count never cancels a row)
+                _n_in = usage_tokens(cp_usage.get("input_tokens"))
+                _n_out = usage_tokens(cp_usage.get("output_tokens"))
+                _n_cost = usage_cost(cp_usage.get("cost_usd"))
+                _fold_in += _n_in
+                _fold_out += _n_out
+                _fold_cost += _n_cost
+                _u, _c = unpriced_kinds_from(cp_usage)
+                _fold_unpriced.update(_u)
+                _fold_unpriced_cache.update(_c)
+                if uid not in processed_ids:
+                    _prior_spend[uid] = {
+                        "input_tokens": _n_in,
+                        "output_tokens": _n_out,
+                        "cost_usd": _n_cost,
+                        "unpriced_models": list(_u),
+                        "unpriced_cache_models": list(_c),
+                    }
+            # F661-3: the ONE spend predicate — the cost disjunct keeps
+            # cache-only restored spend (0 tokens, real dollars) reachable.
+            if turn_has_spend(input_tokens=_fold_in, output_tokens=_fold_out,
+                              cost_usd=_fold_cost, unpriced=_fold_unpriced,
+                              unpriced_cache=_fold_unpriced_cache):
+                self.tracker.add_prior_usage(
+                    _fold_in, _fold_out, _fold_cost,
+                    unpriced_models=sorted(_fold_unpriced) or None,
+                    unpriced_cache_models=sorted(_fold_unpriced_cache) or None)
+                # #281: refresh the caller's phase baseline AFTER the injection
+                # so its "Enhance" delta excludes the restored usage.
+                if phase_baseline is not None:
+                    from core import tracking as _tracking
+                    phase_baseline["usage"] = _tracking.get_usage()
 
         self._log("info", f"Enhancing {total} units with LLM context (single-shot mode)", units=total)
         self._log("info", f"Provider: {self.binding.provider_name}, Model: {self.binding.model}")
@@ -717,6 +816,59 @@ class ContextEnhancer:
         units_by_id = {u.get("id"): u for u in all_units}
         units_to_process = [u for u in units if u.get("id") not in processed_ids]
 
+        # #724 / r2-F2: a unit re-paid here OVERWRITES its prior row — the
+        # row's spend (a stale-source row, or the other mode's completion
+        # this run re-enhances) rides along as the base, never orphaned. The
+        # other-mode rows are counted too (the mode-switch re-pay is
+        # diagnosed nowhere else on this path).
+        # MERGE #724+#727: this block must NOT rebind _prior_spend. The #727
+        # fold above already seeded it for EVERY re-paid row (the same
+        # `uid not in processed_ids` set this loop walks) through the
+        # hardened readers; a second raw seed here would shadow that and
+        # feed a hostile persisted number ("abc", a list, 10**400) straight
+        # into _save_unit_checkpoint's arithmetic. So: count the other-mode
+        # re-pays (#724) and only FILL a row the fold left unseeded (a
+        # non-object usage block), reading through the same #727 readers.
+        _mode_requeued = 0
+        if checkpoint_dir:
+            _prior_map = self._id_keyed_checkpoint_map(checkpoint_dir)
+            for _u in units_to_process:
+                # r4-F2: the saver's own key (an id-less unit saves as "unknown")
+                _uid_key = _u.get("id", "unknown")
+                _row_path = _prior_map.get(_uid_key)
+                if not _row_path:
+                    continue
+                try:
+                    _row = read_json(_row_path)
+                except (json.JSONDecodeError, OSError):
+                    continue
+                _row_key = _row.get("context_key", "agent_context")
+                # #727 (C727-02): a hostile key is no key — it reads under
+                # THIS leg's own key, exactly as _load_completed_units now
+                # reads it, so the two never disagree about the row's mode.
+                if not isinstance(_row_key, str):
+                    _row_key = "llm_context"
+                if _row_key != "llm_context":
+                    _mode_requeued += 1
+                _u_usage = _row.get("usage", {})
+                # #727 (r4-F2): a usage block that is not an object is no
+                # usage block
+                if not isinstance(_u_usage, dict):
+                    _u_usage = {}
+                _pu, _pc = unpriced_kinds_from(_u_usage)
+                _prior_spend.setdefault(_uid_key, {
+                    "input_tokens": usage_tokens(_u_usage.get("input_tokens")),
+                    "output_tokens": usage_tokens(_u_usage.get("output_tokens")),
+                    "cost_usd": usage_cost(_u_usage.get("cost_usd")),
+                    "unpriced_models": list(_pu),
+                    "unpriced_cache_models": list(_pc),
+                })
+        self._mode_requeued = _mode_requeued
+        if _mode_requeued:
+            self._log("info",
+                      f"{_mode_requeued} unit(s) left by the other mode are re-enhanced "
+                      "in single-shot mode (completion is mode-keyed)", units=_mode_requeued)
+
         def _process_one(unit):
             """Process a single unit. Mutates unit in-place."""
             unit_start = time.monotonic()
@@ -726,7 +878,10 @@ class ContextEnhancer:
             classification = ctx.get("confidence", "unknown")
             worker = threading.current_thread().name
             if checkpoint_dir:
-                self._save_unit_checkpoint(unit, checkpoint_dir, context_key="llm_context")
+                # #727: a re-attempted (errored) row's prior spend rides the
+                # overwrite — the #609 rule on this path too
+                self._save_unit_checkpoint(unit, checkpoint_dir, context_key="llm_context",
+                                          prior_spend=_prior_spend)
             return unit.get("id", "?"), str(classification), unit_elapsed, worker
 
         if workers <= 1:
@@ -873,6 +1028,11 @@ class ContextEnhancer:
             checkpoint_dir = checkpoint_path if os.path.isdir(checkpoint_path) or not checkpoint_path.endswith(".json") else os.path.splitext(checkpoint_path)[0] + "_checkpoints"
             os.makedirs(checkpoint_dir, exist_ok=True)
 
+            # #724 / r2-F1: the content term must exist BEFORE the legacy
+            # migration writes its rows, or a migrated row carries no hash
+            # and is restored as "legacy" on every later resume.
+            from core.checkpoint import unit_source_sha
+            self._source_sha_by_id = {u.get("id"): unit_source_sha(u) for u in units}
             # Check for legacy single-file checkpoint and migrate
             if os.path.isfile(checkpoint_path) and checkpoint_path.endswith(".json"):
                 self._migrate_legacy_checkpoint(checkpoint_path, checkpoint_dir, units)
@@ -914,6 +1074,8 @@ class ContextEnhancer:
                 # prior-mode ERRORED row as completed (the 88-casualty
                 # class labeled as its opposite).
                 _ctx_key = (_row or {}).get("context_key", "agent_context")
+                if not isinstance(_ctx_key, str):
+                    _ctx_key = "agent_context"
                 _ctx = (_row or {}).get(_ctx_key, {})
                 _dropped.append(
                     (_sid, isinstance(_ctx, dict) and bool(_ctx.get("error"))))
@@ -931,15 +1093,27 @@ class ContextEnhancer:
             _ckpt_map = self._id_keyed_checkpoint_map(checkpoint_dir)
 
             # Restore agent_context from checkpoint files into units
+            _stale_source = set()
             for unit in units:
                 unit_id = unit.get("id")
                 if unit_id in processed_ids:
                     cp_file = _ckpt_map.get(unit_id)
                     if cp_file:
                         cp_data = read_json(cp_file)
+                        if not self._checkpoint_source_matches(cp_data, unit):
+                            # #724: written for another body — not restored
+                            _stale_source.add(unit_id)
+                            continue
                         unit["agent_context"] = cp_data.get("agent_context", {})
                         if "code" in cp_data:
                             unit["code"] = cp_data["code"]
+            processed_ids -= _stale_source
+            self._source_stale = len(_stale_source)
+            if _stale_source:
+                self._log("info",
+                          f"{len(_stale_source)} checkpoint(s) not restored: the unit's source "
+                          "changed since the checkpoint was written (re-enhanced)",
+                          units=sorted(str(u) for u in _stale_source)[:20])
 
             if processed_ids:
                 self._log("info", f"Restored {len(processed_ids)} already-processed units from checkpoints", units=len(processed_ids))
@@ -988,6 +1162,7 @@ class ContextEnhancer:
         # it. This invariant is load-bearing: a future in-flight-retry
         # refactor must keep the writes off the worker threads.
         _prior_spend: dict[str, dict] = {}
+        _mode_requeued = 0   # #724: rows completed by the other mode, re-paid here
 
         def _usage_dict() -> dict:
             """#609: one usage-dict builder for every write_summary site —
@@ -1037,17 +1212,54 @@ class ContextEnhancer:
                     cp_data = read_json(cp_file)
                     # Sum usage from all existing checkpoints (completed + errored)
                     cp_usage = cp_data.get("usage", {})
-                    _summary_input_tokens += cp_usage.get("input_tokens", 0)
-                    _summary_output_tokens += cp_usage.get("output_tokens", 0)
-                    _summary_cost_usd += cp_usage.get("cost_usd", 0.0)
+                    # #727 (r4-F2): a usage block that is not an object (a
+                    # list, null, a bare string) is no usage block — the row
+                    # is still read for its error below, nothing is summed
+                    if not isinstance(cp_usage, dict):
+                        cp_usage = {}
+                    # #727 (r3-F1/r9-F1): the shared readers — a hostile prior
+                    # value never aborts the resume nor poisons the totals
+                    _n_in = usage_tokens(cp_usage.get("input_tokens"))
+                    _n_out = usage_tokens(cp_usage.get("output_tokens"))
+                    _n_cost = usage_cost(cp_usage.get("cost_usd"))
+                    _summary_input_tokens += _n_in
+                    _summary_output_tokens += _n_out
+                    _summary_cost_usd += _n_cost
                     # #216 + #626: restore BOTH incomplete-cost kinds.
                     _cp_u, _cp_c = unpriced_kinds_from(cp_usage)
                     _summary_unpriced.update(_cp_u)
                     _summary_unpriced_cache.update(_cp_c)
+                    # #724 / r3-F1: EVERY re-paid row (errored, stale-source,
+                    # or completed by the other mode) is overwritten by this
+                    # run — its prior spend is the base of the rewritten row.
+                    if uid not in processed_ids:
+                        # MERGE #724+#727: the #727 readers, not the raw row —
+                        # this seed covers the NON-errored re-paid rows (the
+                        # errored branch below re-seeds with the same values),
+                        # so a hostile persisted number must read as zero here
+                        # or it reaches _save_unit_checkpoint's arithmetic.
+                        _prior_spend[uid] = {
+                            "input_tokens": _n_in,
+                            "output_tokens": _n_out,
+                            "cost_usd": _n_cost,
+                            "unpriced_models": list(_cp_u),
+                            "unpriced_cache_models": list(_cp_c),
+                        }
+                        if cp_data.get("context_key", "agent_context") != "agent_context":
+                            _mode_requeued += 1
                     # Count errors for non-completed units
-                    if uid not in processed_ids and cp_data.get("agent_context", {}).get("error"):
+                    # #727 (r1-F1): the error key lives under the row's OWN
+                    # context key — both modes share this dir, and a
+                    # single-shot ERRORED row re-attempted by an agentic
+                    # resume must be seeded like any other (its spend is
+                    # mode-agnostic); the #802 r1-F2 drop-map rule.
+                    _row_key = cp_data.get("context_key", "agent_context")
+                    if not isinstance(_row_key, str):
+                        _row_key = "agent_context"   # a hostile key never aborts the seed
+                    _row_ctx = cp_data.get(_row_key, {})
+                    if uid not in processed_ids and isinstance(_row_ctx, dict) and _row_ctx.get("error"):
                         _summary_errors += 1
-                        err = cp_data["agent_context"]["error"]
+                        err = _row_ctx["error"]
                         err_type = err.get("type", "unknown") if isinstance(err, dict) else "unknown"
                         # #748: remember WHICH dataset units the seed counted
                         # and the error TYPE each carried — the main loop
@@ -1062,20 +1274,25 @@ class ContextEnhancer:
                         # attempt spend as the base so it is not orphaned
                         # (a run-3 resume would otherwise lose it).
                         _prior_spend[uid] = {
-                            "input_tokens": cp_usage.get("input_tokens", 0),
-                            "output_tokens": cp_usage.get("output_tokens", 0),
-                            "cost_usd": cp_usage.get("cost_usd", 0.0),
+                            "input_tokens": _n_in,
+                            "output_tokens": _n_out,
+                            "cost_usd": _n_cost,
                             "unpriced_models": list(_cp_u),
                             "unpriced_cache_models": list(_cp_c),
                         }
                 except (json.JSONDecodeError, OSError):
                     pass
 
+            if _mode_requeued:
+                self._log("info",
+                          f"{_mode_requeued} unit(s) left by the other mode are re-enhanced "
+                          "in agentic mode (completion is mode-keyed)", units=_mode_requeued)
             _summary_cp.write_summary(total, _summary_completed, _summary_errors,
                                       _summary_error_breakdown, phase="in_progress",
                                       incomplete=_summary_incomplete,
                                       usage=_usage_dict(),
-                                      resume_delta=self._resume_delta)
+                                      resume_delta=self._resume_delta,
+                                      source_changed=getattr(self, "_source_stale", 0))
 
             # Inject prior usage into tracker so step_report captures the total
             # F661-3: the ONE spend predicate — the cost disjunct is what
@@ -1264,7 +1481,8 @@ class ContextEnhancer:
                 _summary_cp.write_summary(total, _summary_completed, _summary_errors,
                                           _summary_error_breakdown, phase="in_progress",
                                           usage=_usage_dict(), incomplete=_summary_incomplete,
-                                          resume_delta=self._resume_delta)
+                                          resume_delta=self._resume_delta,
+                                      source_changed=getattr(self, "_source_stale", 0))
 
         if workers <= 1:
             # Sequential mode
@@ -1425,7 +1643,8 @@ class ContextEnhancer:
                                               _summary_error_breakdown, phase="in_progress",
                                               incomplete=_summary_incomplete,
                                               usage=_usage_dict(),
-                                              resume_delta=self._resume_delta)
+                                              resume_delta=self._resume_delta,
+                                      source_changed=getattr(self, "_source_stale", 0))
 
                 # Save checkpoint (overwrite error with result)
                 if checkpoint_dir:
@@ -1446,7 +1665,8 @@ class ContextEnhancer:
                                       _summary_error_breakdown, phase="done",
                                       incomplete=_summary_incomplete,
                                       usage=_usage_dict(),
-                                      resume_delta=self._resume_delta)
+                                      resume_delta=self._resume_delta,
+                                      source_changed=getattr(self, "_source_stale", 0))
 
         # Compute stats from all units (including previously checkpointed ones)
         agentic_stats = self._compute_agentic_stats(units)
@@ -1501,7 +1721,8 @@ class ContextEnhancer:
 
     def _save_unit_checkpoint(self, unit: dict, checkpoint_dir: str,
                               context_key: str = "agent_context",
-                              prior_spend: dict | None = None):
+                              prior_spend: dict | None = None,
+                              source_sha: str | None = None):
         """Save a single unit's result to its own checkpoint file.
 
         ``context_key`` selects which enhancement context to persist:
@@ -1528,6 +1749,15 @@ class ContextEnhancer:
         # Include code if it was modified by the agent
         if "code" in unit:
             cp_data["code"] = unit["code"]
+        # #724: the content term — the unit's source body as THIS run
+        # received it (before the agent assembled anything into it), so a
+        # later resume can refuse the checkpoint when the body has changed.
+        if source_sha is _NO_SOURCE_TERM:
+            _source_sha = None
+        else:
+            _source_sha = source_sha or getattr(self, "_source_sha_by_id", {}).get(unit_id)
+        if _source_sha:
+            cp_data["source_sha256"] = _source_sha
         # Include per-unit usage: #609 merges the three spend sources —
         # metadata (a completed attempt), the error state (a failed
         # attempt), and the prior map (discarded/reseeded attempts).
@@ -1538,24 +1768,36 @@ class ContextEnhancer:
         state = ((err.get("agent_state") or {})
                  if isinstance(err, dict) else {})
         prior = (prior_spend or {}).get(unit_id, {})
+        # #727: the single-shot producer's own per-call record
+        # (``llm_context["usage"]``) — the fourth source, read only for the
+        # single-shot key (the agentic context never carries it). Before
+        # this the block summed the three agentic-shaped sources over a
+        # context that has none of them, so a single-shot row persisted no
+        # usage at all and a resume found nothing to fold.
+        _single = (ctx.get("usage") if context_key == "llm_context" and isinstance(ctx, dict) else None)
+        _single = _single if isinstance(_single, dict) else {}
         usage_in = (int(meta.get("input_tokens", 0) or 0)
                     + int(state.get("input_tokens", 0) or 0)
-                    + int(prior.get("input_tokens", 0) or 0))
+                    + int(prior.get("input_tokens", 0) or 0)
+                    + int(_single.get("input_tokens", 0) or 0))
         usage_out = (int(meta.get("output_tokens", 0) or 0)
                      + int(state.get("output_tokens", 0) or 0)
-                     + int(prior.get("output_tokens", 0) or 0))
-        usage_cost = (float(meta.get("cost_usd", 0.0) or 0.0)
+                     + int(prior.get("output_tokens", 0) or 0)
+                     + int(_single.get("output_tokens", 0) or 0))
+        _merged_cost = (float(meta.get("cost_usd", 0.0) or 0.0)
                       + float(state.get("cost_usd", 0.0) or 0.0)
-                      + float(prior.get("cost_usd", 0.0) or 0.0))
+                      + float(prior.get("cost_usd", 0.0) or 0.0)
+                      + float(_single.get("cost_usd", 0.0) or 0.0))
         _m_u, _m_c = unpriced_kinds_from(meta)
         _s_u, _s_c = unpriced_kinds_from(state)
         _p_u, _p_c = unpriced_kinds_from(prior)
-        usage_unpriced = sorted(set(_m_u) | set(_s_u) | set(_p_u))
+        _n_u, _n_c = unpriced_kinds_from(_single)
+        usage_unpriced = sorted(set(_m_u) | set(_s_u) | set(_p_u) | set(_n_u))
         # #626/PR#661 hunt F4: the cache kind merges across the SAME three
         # sources. Dropping it here made the resume reader — which forwards
         # the ids into the tracker — see nothing on a real enhance resume,
         # exactly as #598 described for the #216 kind.
-        usage_unpriced_cache = sorted(set(_m_c) | set(_s_c) | set(_p_c))
+        usage_unpriced_cache = sorted(set(_m_c) | set(_s_c) | set(_p_c) | set(_n_c))
         # #598 review: the unpriced term — a zero-token call whose only
         # trace is the unpriced id must still write the usage block, or
         # a resume loses the marker (#609 extends the gate to all three
@@ -1564,12 +1806,12 @@ class ContextEnhancer:
         # sources the block below writes — a cache-only attempt costs real
         # dollars at zero tokens, and the resume reader sums these blocks.
         if turn_has_spend(input_tokens=usage_in, output_tokens=usage_out,
-                          cost_usd=usage_cost, unpriced=usage_unpriced,
+                          cost_usd=_merged_cost, unpriced=usage_unpriced,
                           unpriced_cache=usage_unpriced_cache):
             cp_data["usage"] = {
                 "input_tokens": usage_in,
                 "output_tokens": usage_out,
-                "cost_usd": round(usage_cost, 6),
+                "cost_usd": round(_merged_cost, 6),
                 # #598: the per-unit unpriced ids — agent_metadata carries
                 # them (the #216 set); dropping them here made the resume
                 # reader (which forwards them into the tracker) read
@@ -1603,7 +1845,21 @@ class ContextEnhancer:
             try:
                 cp_data = read_json(filepath)
                 unit_id = cp_data.get("id")
-                key = cp_data.get("context_key", context_key)
+                # #724: completion is MODE-keyed — a checkpoint written by the
+                # other mode (agentic <-> single-shot share this dir) does
+                # not complete THIS mode's unit; it is enhanced here. Older
+                # agentic-only checkpoints carry no context_key and read as
+                # agent_context (the documented legacy reading).
+                key = cp_data.get("context_key", "agent_context")
+                # #727 (C727-02): a key that is not a string is no key — it
+                # reads under the CALLER's default, never under the legacy
+                # one: the row is this mode's completion (no TypeError on an
+                # unhashable key, and the mode gate below cannot re-pay a row
+                # purely because its key was corrupt).
+                if not isinstance(key, str):
+                    key = context_key
+                if key != context_key:
+                    continue
                 ctx = cp_data.get(key, {})
                 if unit_id and ctx and not (isinstance(ctx, dict) and ctx.get("error")):
                     completed.add(unit_id)
@@ -1611,13 +1867,48 @@ class ContextEnhancer:
                 continue
         return completed
 
+    def _checkpoint_source_matches(self, cp_data: dict, unit: dict) -> bool:
+        """#724: a checkpoint restores only the body it was written for.
+
+        True when the checkpoint records no ``source_sha256`` (a pre-#724
+        row: unverifiable, restored as before — it stays term-less until
+        the unit is re-enhanced, since a restored row is never re-saved);
+        otherwise the recorded digest must equal the fresh unit's
+        (a fresh unit with nothing hashable is a change, not a match).
+        """
+        recorded = (cp_data or {}).get("source_sha256")
+        if not recorded:
+            return True
+        current = getattr(self, "_source_sha_by_id", {}).get(unit.get("id"))
+        if current is None:
+            # r1-F3: the row was written for a body; a fresh unit with
+            # nothing hashable is a change (a vanished body), not a match
+            return False
+        return recorded == current
+
     def _migrate_legacy_checkpoint(self, checkpoint_path: str, checkpoint_dir: str, units: list):
         """Migrate a legacy single-file checkpoint to per-unit checkpoint files."""
         try:
             checkpoint_data = read_json(checkpoint_path)
+            from core.checkpoint import unit_source_sha
+            # r4-N2: write-once — a record whose id already has a per-unit
+            # row is not re-migrated (otherwise every resume would overwrite
+            # the row this run's content term re-keyed, re-paying the unit
+            # each time while the legacy file stays in place)
+            _have = self._id_keyed_checkpoint_map(checkpoint_dir)
             for cp_unit in checkpoint_data.get("units", []):
+                if cp_unit.get("id") in _have:
+                    continue
                 if cp_unit.get("agent_context") and not cp_unit["agent_context"].get("error"):
-                    self._save_unit_checkpoint(cp_unit, checkpoint_dir)
+                    # #724 / r2-F1: a migrated row is keyed on the body IT
+                    # carries (the legacy record's code), never on the fresh
+                    # unit's — a later resume then compares bodies honestly
+                    _legacy_sha = unit_source_sha(cp_unit)
+                    self._save_unit_checkpoint(
+                        cp_unit, checkpoint_dir,
+                        # r3-F4: a legacy record without code gets NO term
+                        # (never the fresh unit's hash) — restored as legacy
+                        source_sha=_legacy_sha if _legacy_sha else _NO_SOURCE_TERM)
             self._log("info", f"Migrated legacy checkpoint to per-unit files in {checkpoint_dir}")
         except Exception as e:
             self._log("warning", f"Could not migrate legacy checkpoint: {e}")
