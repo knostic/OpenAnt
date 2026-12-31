@@ -29,5 +29,9 @@ tree-sitter-cpp>=0.21.0
 tree-sitter-ruby>=0.21.0
 tree-sitter-php>=0.22.0
 tree-sitter-zig>=1.1.2
-tree-sitter-swift>=0.7.3
+tree-sitter-swift==0.7.6  # PINNED, not floored (2026-12-31): 0.7.7/0.7.8 (released 2026-12-31 02:57Z/03:54Z) stop
+# parsing `class S { ... }` as a class_declaration (the node becomes a function_declaration
+# with ERROR children), so the Swift call graph loses type-qualified dispatch and three
+# parser tests fail on every CI leg (reproduced: 3 failed / 45 passed at 0.7.8, 48 passed
+# at 0.7.6). Un-pin only with the parser adapted to the new grammar shape.
 tree-sitter-rust>=0.21.0
