@@ -2235,6 +2235,12 @@ def _collect_discovery(result: ScanResult) -> dict:
         block["failed_languages"] = sorted(set(failed))
     return block
 
+def _step_token_usage(sr: dict) -> dict:
+    """Return a step report's ``token_usage`` block when it is a dict, else ``{}``."""
+    tu = sr.get("token_usage")
+    return tu if isinstance(tu, dict) else {}
+
+
 def _sum_dropped_block_kinds(step_reports) -> dict[str, int]:
     """#697: sum the per-kind dropped-block counts across the step reports'
     own ``token_usage["dropped_block_kinds"]`` blocks.
@@ -2246,8 +2252,10 @@ def _sum_dropped_block_kinds(step_reports) -> dict[str, int]:
     """
     out: dict[str, int] = {}
     for sr in step_reports:
-        for kind, n in ((sr.get("token_usage", {})
-                          .get("dropped_block_kinds")) or {}).items():
+        dropped = _step_token_usage(sr).get("dropped_block_kinds")
+        if not isinstance(dropped, dict):
+            continue
+        for kind, n in dropped.items():
             out[kind] = out.get(kind, 0) + int(n)
     return dict(sorted(out.items()))
 
@@ -2345,21 +2353,21 @@ def _write_scan_report(
         if str(_sr.get("step")) == "analyze":
             _scan_census = census_from_step_summary(_sr.get("summary") or {})
     total_input = sum(
-        sr.get("token_usage", {}).get("input_tokens", 0) for sr in step_reports
+        _step_token_usage(sr).get("input_tokens", 0) or 0 for sr in step_reports
     )
     total_output = sum(
-        sr.get("token_usage", {}).get("output_tokens", 0) for sr in step_reports
+        _step_token_usage(sr).get("output_tokens", 0) or 0 for sr in step_reports
     )
     # #626/PR#661 hunt F3: the per-step cache deltas (step_report.py writes
     # them present-only under these names) and the cache-unpriced model ids.
     # Both were absent from the rebuild, so the scan-level artifact lost the
     # cache token volume AND the attribution for a cache-only incompleteness.
     _cache_read = sum(
-        sr.get("token_usage", {}).get("cache_read", 0) or 0
+        _step_token_usage(sr).get("cache_read", 0) or 0
         for sr in step_reports
     )
     _cache_write = sum(
-        sr.get("token_usage", {}).get("cache_write", 0) or 0
+        _step_token_usage(sr).get("cache_write", 0) or 0
         for sr in step_reports
     )
     # #697: the per-kind dropped-block counts summed across the step
@@ -2369,7 +2377,7 @@ def _write_scan_report(
 
     _unpriced_cache = {
         m for sr in step_reports
-        for m in (sr.get("token_usage", {}).get("unpriced_cache_models") or [])
+        for m in (_step_token_usage(sr).get("unpriced_cache_models") or [])
     }
 
     # #285: carry the derived status/errors onto the ScanResult so the
@@ -2540,17 +2548,17 @@ def _write_scan_report(
             **({
                 "cost_incomplete": True,
                 "unpriced_models": sorted({m for sr in step_reports
-                                           for m in (sr.get("token_usage", {})
+                                           for m in (_step_token_usage(sr)
                                                      .get("unpriced_models") or [])}),
                 **({"unpriced_cache_models": sorted(_unpriced_cache)}
                    if _unpriced_cache else {}),
-            } if any(sr.get("token_usage", {}).get("cost_incomplete")
+            } if any(_step_token_usage(sr).get("cost_incomplete")
                      for sr in step_reports) else {}),
             # #605: the accounting-drop marker OR-aggregates across the step
             # reports the same way — a silently-dropped accounting failure
             # must not vanish at the scan level either.
             **({"accounting_error": True}
-               if any(sr.get("token_usage", {}).get("accounting_error")
+               if any(_step_token_usage(sr).get("accounting_error")
                       for sr in step_reports) else {}),
             # #697: the dropped-block per-kind counts SUM across the step
             # reports (each step's token_usage carries its own per-kind
