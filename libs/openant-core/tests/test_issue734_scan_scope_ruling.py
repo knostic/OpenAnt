@@ -11,15 +11,27 @@ and counts the skip. The JavaScript and Python scanners already excluded
 every hidden directory by rule (the controls below).
 """
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
 
+import pytest
+
 
 _CORE = pathlib.Path(__file__).resolve().parents[1]
 if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
+
+
+def _require_fifo():
+    """FIFOs exist on POSIX only: the Windows CI runner has no os.mkfifo, so
+    the FIFO control skips there (the exclusion of a non-regular file is
+    then unexercised on that platform; the ordinary files of the sibling
+    control show only that regular files are walked)."""
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs do not exist on this platform")
 
 
 def test_yarn_is_in_the_canonical_skip_dirs():
@@ -112,9 +124,8 @@ def test_the_swift_scanner_skips_the_package_manifest(tmp_path):
 def test_a_manifest_name_without_the_tools_version_header_is_ordinary_source(tmp_path):
     """The controls: a root Package.swift with no header (a non-SwiftPM
     project's ordinary source), a malformed version-specific name, a
-    four-part version, a lowercase name, and a root manifest-shaped FIFO
-    (refused by the bounded reader, never blocking) are all KEPT."""
-    import os
+    four-part version, and a lowercase name are all KEPT (the FIFO control
+    has its own test: it needs os.mkfifo, which Windows lacks)."""
     from parsers.swift.repository_scanner import RepositoryScanner
     _swift(tmp_path, "Package.swift", "struct Package {}\n")
     _swift(tmp_path, "Package@swift-x.swift", HEADER + "import PackageDescription\n")
@@ -141,10 +152,6 @@ def test_a_manifest_name_without_the_tools_version_header_is_ordinary_source(tmp
     _swift(tmp_path / "minor", "Package.swift", "// swift-tools-version:5.x\nimport PackageDescription\n")
     _swift(tmp_path / "major", "Package.swift", "// swift-tools-version:x.5\nimport PackageDescription\n")
     _swift(tmp_path / "unicode2", "Package.swift", "// swift-tools-version:\u0665.\u0669\nimport PackageDescription\n")
-    # a root manifest-shaped FIFO is never handed to the scanner by the walker
-    # (regular files only); the bounded reader's refusal is defense in depth
-    fifo = tmp_path / "Package@swift-7.swift"
-    os.mkfifo(fifo)
     res = RepositoryScanner(str(tmp_path), skip_tests=False).scan()
     paths = {f["path"] for f in res["files"]}
     # every .swift file here is ordinary source: the name alone never
@@ -178,6 +185,25 @@ def test_a_manifest_name_without_the_tools_version_header_is_ordinary_source(tmp
     # the three-part form is a manifest
     _swift(tmp_path / "threepart", "Package.swift", "// swift-tools-version:6.0.1\nimport PackageDescription\n")
     assert RepositoryScanner(str(tmp_path / "threepart"), skip_tests=False).scan()["statistics"]["manifests_skipped"] == 1
+
+
+def test_a_root_manifest_shaped_fifo_is_never_handed_to_the_scanner(tmp_path):
+    """A control: a FIFO named like a version-specific manifest at the root
+    is not a regular file — the walker never hands it to the scanner and
+    the scan continues past it without blocking (the bounded reader's
+    refusal is defense in depth). The walker visits a directory's entries
+    in name order, so the real manifest beside the FIFO is named to sort
+    AFTER it: its being the one skip counted proves the walk reached past
+    the FIFO (a manifest named to sort before it would count even if the
+    walk stopped at the FIFO — the r11 finding). FIFOs exist on POSIX only,
+    so this control skips on the Windows runner."""
+    from parsers.swift.repository_scanner import RepositoryScanner
+    _require_fifo()
+    os.mkfifo(tmp_path / "Package@swift-7.swift")
+    _swift(tmp_path, "Package@swift-8.swift", HEADER + "import PackageDescription\n")
+    res = RepositoryScanner(str(tmp_path), skip_tests=False).scan()
+    assert [f["path"] for f in res["files"]] == [], res["files"]
+    assert res["statistics"]["manifests_skipped"] == 1, res["statistics"]
 
 
 def test_the_javascript_scanner_excludes_a_yarn_directory(tmp_path):
