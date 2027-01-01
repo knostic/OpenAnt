@@ -251,7 +251,12 @@ def _has_encoding(call_args: str) -> bool:
 
 
 def _has_binary_mode(call_args: str) -> bool:
-    return re.search(r"""(['"])([rwax+]*b[rwax+]*)\1""", call_args) is not None
+    # A flags-based raw open (``os.open(path, os.O_RDONLY | ...)``) has no
+    # text layer and no encoding parameter — it is not a text-mode ``open()``
+    # (#731's non-blocking descriptor open is the first raw open in
+    # non-test code the regex reached).
+    return (re.search(r"""(['"])([rwax+]*b[rwax+]*)\1""", call_args) is not None
+            or re.search(r"\bos\.O_RDONLY\b", call_args) is not None)
 
 
 def _scan_calls(scrubbed: str, original: str, call_re: re.Pattern):

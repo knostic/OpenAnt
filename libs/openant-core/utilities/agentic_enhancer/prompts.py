@@ -9,6 +9,7 @@ vulnerabilities from internal-only vulnerabilities.
 from typing import List, Optional
 
 from prompts._fence import Untrusted, collapse_inline, fence_block
+from parsers.enhanced_code_budget import cap_keeping_disclosure
 
 
 # Input budget for the inlined unit code.
@@ -19,10 +20,8 @@ MAX_PRIMARY_CODE_CHARS = 60_000
 
 def _cap_primary_code(primary_code: str, limit: int = MAX_PRIMARY_CODE_CHARS) -> str:
     """Cap inlined unit code so the prompt stays within the input budget."""
-    if len(primary_code) <= limit:
-        return primary_code
-    marker = "\n... (truncated)"
-    return primary_code[: limit - len(marker)] + marker
+    # #927: keep the #721 disclosure line when the cut lands on it
+    return cap_keeping_disclosure(primary_code, limit)
 
 
 SYSTEM_PROMPT = """You are a security code analyst. Your task is to classify code based on:

@@ -18,7 +18,7 @@ def test_constructor_call_resolves_to_init(tmp_path):
 
 def test_self_dispatch_uses_enclosing_type(tmp_path):
     _, cg = build(tmp_path, {"S.swift": """
-        class S { func a() { self.b() } func b() {} }
+        class S { func a() { self.b() }; func b() {} }
     """})
     assert ("S.a", "S.b") in edges(cg)
 
@@ -155,7 +155,7 @@ def test_cross_file_builtin_named_method_not_dropped(tmp_path):
     the whole subtree behind it goes unreachable and unanalyzed (silent FN)."""
     _, cg = build(tmp_path, {
         "A.swift": "class Repo { func fetch() { filter() } }",
-        "B.swift": "extension Repo { func filter() { dangerousSink() } func dangerousSink() {} }",
+        "B.swift": "extension Repo { func filter() { dangerousSink() }; func dangerousSink() {} }",
     })
     e = edges(cg)
     assert ("Repo.fetch", "Repo.filter") in e, "cross-file builtin-named self call dropped"
