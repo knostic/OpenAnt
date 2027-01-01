@@ -87,6 +87,7 @@ from prompts.verification_prompts import (
     get_consistency_check_prompt
 )
 from core.verdict_taxonomy import DISCLOSURE_DROPPED, FINDING_VERDICT_ORDER
+from parsers.enhanced_code_budget import cap_keeping_disclosure
 
 # #448 (wave r1, three axes): the correction targets are the verify `finish`
 # enum — FINDING_VERDICT_ORDER, nothing else. STAGE2_VERDICTS is a DIFFERENT
@@ -515,9 +516,9 @@ class FindingVerifier:
         # primary_code (MAX_PROMPT_CHARS) — an oversized unit otherwise
         # overflows the model context on turn 1. Explicit marker so the model
         # knows content was elided.
-        if len(code) > MAX_PROMPT_CHARS:
-            marker = "\n... (truncated)"
-            code = code[: MAX_PROMPT_CHARS - len(marker)] + marker
+        # #927: the cut keeps the #721 disclosure line (the include parts the
+        # enhancer appends after the primary may leave it mid-text)
+        code = cap_keeping_disclosure(code, MAX_PROMPT_CHARS)
         user_prompt = get_verification_prompt(
             code=code,
             finding=finding,
