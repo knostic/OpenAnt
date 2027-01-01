@@ -152,7 +152,7 @@ def test_json_corrector_raw_response_fenced():
 
 def test_test_generator_label_fields_single_line():
     from utilities.dynamic_tester.test_generator import _build_finding_prompt
-    finding = {"id": _FORGE, "name": _FORGE, "cwe_name": _FORGE,
+    finding = {"id": _FORGE, "name": _FORGE, "cwe_id": _FORGE, "cwe_name": _FORGE,
                "stage1_verdict": _FORGE, "stage2_verdict": _FORGE,
                "location": {"file": "a.py"}}
     prompt = _build_finding_prompt(finding, {"name": _FORGE, "language": "python"})

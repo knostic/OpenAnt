@@ -46,6 +46,8 @@ from __future__ import annotations
 import ast
 import json
 import re
+
+from prompts._fence import fence_block  # #924: the length-adaptive fence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1182,7 +1184,9 @@ def _render_source_excerpt(path: str, label: "str | None", start: int, end: int,
         header = f"#### Verified source: `{path}:{label}` (lines {start}–{end})"
     else:
         header = f"#### Verified source: `{path}` (full file, {end} lines)"
-    return f"{header}\n\n```{_fence_language(path)}\n{source.rstrip()}\n```\n"
+        # #924: the length-adaptive fence - a scanned source holding a ``` line closed the
+    # fixed fence early and the next line sat in the prompt as plain text
+    return f"{header}\n\n{fence_block(source.rstrip(), _fence_language(path))}\n"
 
 
 class _SourceExcerptPlan(NamedTuple):
@@ -3837,15 +3841,14 @@ def _extract_fenced_code(rendered_block: "str | None") -> "str | None":
     parser."""
     if not rendered_block:
         return None
-    fence = rendered_block.find("```")
-    newline = rendered_block.find("\n", fence) if fence != -1 else -1
-    if newline == -1:
+    # #924: the fence run is as long as fence_block made it (one longer than any
+    # run inside the source) - read the opening run and close on a run of the
+    # same length, never on a shorter run the source itself contains
+    m = re.search(r"(?m)^(`{3,})[^\n`]*\n(.*?)\n\1[ \t]*$", rendered_block, re.DOTALL)
+    if not m:
         return None
-    start = newline + 1
-    end = rendered_block.rfind("```")
-    if end == -1 or end <= start:
-        return None
-    return rendered_block[start:end]
+    # the trailing newline the old slice kept (the body ran up to the closing run)
+    return m.group(2) + "\n"
 
 
 # ---------------------------------------------------------------------------
@@ -4062,7 +4065,7 @@ def _render_definition_block(
     target in the rendered slice."""
     return (
         f"#### {heading_label}: `{path}:{label}` (lines {start}–{end})\n\n"
-        f"```{_fence_language(path)}\n{source.rstrip()}\n```\n"
+        f"{fence_block(source.rstrip(), _fence_language(path))}\n"
     )
 
 
@@ -4070,7 +4073,7 @@ def _render_full_file_block(path: str, source: str) -> str:
     n_lines = len(source.splitlines())
     return (
         f"#### Full file (last resort): `{path}` ({n_lines} lines)\n\n"
-        f"```{_fence_language(path)}\n{source.rstrip()}\n```\n"
+        f"{fence_block(source.rstrip(), _fence_language(path))}\n"
     )
 
 
@@ -4111,7 +4114,7 @@ def _render_usage_window_block(path: str, label: str, ranges: "list[tuple[int, i
     return (
         f"#### Discovered consumer: `{path}:{label}` (lines {lo}–{hi}, "
         f"deterministic discovered usage)\n\n"
-        f"```{_fence_language(path)}\n{body}\n```\n"
+        f"{fence_block(body, _fence_language(path))}\n"
     )
 
 

@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import json
 import re
+
+from prompts._fence import fence_block  # #924: the length-adaptive fence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -131,14 +133,14 @@ class EvidenceBundle:
         if self.present_config_files:
             parts.append("## Repository configuration/manifest files\n")
             for path, content in self.present_config_files:
-                parts.append(f"### {path}\n```\n{content}\n```\n")
+                parts.append(f"### {path}\n{fence_block(content)}\n")
         if self.present_lockfiles:
             parts.append("## Lockfiles present (content omitted -- names only)\n")
             parts.append(", ".join(self.present_lockfiles) + "\n")
         if self.ci_snippets:
             parts.append("## CI workflow files mentioning tests\n")
             for path, content in self.ci_snippets:
-                parts.append(f"### {path}\n```\n{content}\n```\n")
+                parts.append(f"### {path}\n{fence_block(content)}\n")
         if self.directory_listing:
             parts.append("## Repository top-level layout (names only)\n")
             parts.append(", ".join(self.directory_listing) + "\n")

@@ -840,7 +840,9 @@ def _citation_precedes(earlier_raw: "Optional[str]", later_raw: "Optional[str]",
 # over the whole authoritative corpus); only ORDERING is block-local.
 # ---------------------------------------------------------------------------
 
-_FENCED_EVIDENCE_BLOCK_RE = re.compile(r"^```[^\n`]*\n(.*?)\n```[ \t]*$", re.MULTILINE | re.DOTALL)
+# #924: a fence of three OR MORE backticks, closed by the same run (fence_block
+# picks the run length from the content)
+_FENCED_EVIDENCE_BLOCK_RE = re.compile(r"^(?P<fence>`{3,})[^\n`]*\n(.*?)\n(?P=fence)[ \t]*$", re.MULTILINE | re.DOTALL)
 _GROUNDING_EXCERPT_HEADER_RE = re.compile(
     r"^# (?:\S+ \((?:lines [0-9][0-9, -]*|full file, [0-9]+ lines)\)|[^\s()]+\.[A-Za-z0-9_]+)[ \t]*$",
     re.MULTILINE,
@@ -865,7 +867,7 @@ def _ordering_blocks(source: "Optional[str]") -> "List[str]":
     ordering unit (see this section's module comment)."""
     if not source:
         return []
-    blocks = [m.group(1) for m in _FENCED_EVIDENCE_BLOCK_RE.finditer(source)]
+    blocks = [m.group(2) for m in _FENCED_EVIDENCE_BLOCK_RE.finditer(source)]
     remainder = _FENCED_EVIDENCE_BLOCK_RE.sub("\n", source)
     headers = list(_GROUNDING_EXCERPT_HEADER_RE.finditer(remainder))
     for i, header in enumerate(headers):
@@ -945,7 +947,7 @@ def _ordering_blocks(source: "Optional[str]") -> "List[str]":
 # ---------------------------------------------------------------------------
 
 _UNTRUSTED_POST_PATCH_DEFINITION_RE = re.compile(
-    r"^####[ \t]+Post-patch definition[ \t]*:[^\n]*\n\n```[^\n`]*\n(.*?)\n```",
+    r"^####[ \t]+Post-patch definition[ \t]*:[^\n]*\n\n(?P<fence>`{3,})[^\n`]*\n(.*?)\n(?P=fence)",
     re.MULTILINE | re.DOTALL,
 )
 """A `Post-patch definition` heading in the context TEXT (see this section's
@@ -1287,7 +1289,7 @@ def _decided_by_definition(
 # without the range under-counted when a window ended in blank lines, so
 # lines after it carry no trusted number. Anything else is unlocated.
 _LOCATED_FENCED_BLOCK_RE = re.compile(
-    r"^####([^\n`]*)`([^`\n]+)`[ \t]*\(([^)\n]*)\)[ \t]*\n\n```[^\n`]*\n(.*?)\n```", re.MULTILINE | re.DOTALL,
+    r"^####([^\n`]*)`([^`\n]+)`[ \t]*\(([^)\n]*)\)[ \t]*\n\n(?P<fence>`{3,})[^\n`]*\n(.*?)\n(?P=fence)", re.MULTILINE | re.DOTALL,
 )
 _LOCATED_GROUNDING_HEADER_RE = re.compile(
     r"^# (\S+) \((?:lines (\d+)-\d+|full file, \d+ lines)\)[ \t]*$", re.MULTILINE,
@@ -1343,7 +1345,7 @@ def _located_blocks(corpus: "Optional[str]") -> "List[Tuple[str, List[Tuple[Opti
         path = match.group(2)
         path = _normalize_repo_path(path[:path.rfind(":")] if ":" in path else path)
         if path:
-            numbered(path, span, match.group(4))
+            numbered(path, span, match.group(5))
     remainder = _LOCATED_FENCED_BLOCK_RE.sub("\n", text)
     headers = list(_LOCATED_GROUNDING_HEADER_RE.finditer(remainder))
     for i, header in enumerate(headers):
@@ -1415,7 +1417,7 @@ def _post_change_guard_holds(
             contradicting += 1
 
     untrusted_definitions = [
-        m.group(1) for m in _UNTRUSTED_POST_PATCH_DEFINITION_RE.finditer(corpus or "")
+        m.group(2) for m in _UNTRUSTED_POST_PATCH_DEFINITION_RE.finditer(corpus or "")
     ]
     for body in untrusted_definitions:
         verdicts, _removed = _unit_verdicts([(" ", line) for line in body.splitlines()], guard, op, effect, True)
@@ -1529,7 +1531,7 @@ _MECHANICALLY_VERIFIED_COMPLETE_BLOCK_RE = re.compile(
     r"Full file \(last resort\)"
     r"|Target definition"
     r"|Related definition \(context only, not an approved edit target\)"
-    r")[ \t]*:[ \t]*`[^`\n]*`[ \t]*\([^)\n]*\)\n\n```[^\n`]*\n(.*?)\n```",
+    r")[ \t]*:[ \t]*`[^`\n]*`[ \t]*\([^)\n]*\)\n\n(?P<fence>`{3,})[^\n`]*\n(.*?)\n(?P=fence)",
     re.MULTILINE | re.DOTALL,
 )
 
@@ -1541,7 +1543,7 @@ def _mechanically_verified_complete_blocks(code_context: "Optional[str]"):
     Python-produced structure already present in a string this module has
     always received, never a new signal invented here."""
     for match in _MECHANICALLY_VERIFIED_COMPLETE_BLOCK_RE.finditer(code_context or ""):
-        yield match.group(1)
+        yield match.group(2)
 
 
 def _absence_mechanically_verified_complete(
