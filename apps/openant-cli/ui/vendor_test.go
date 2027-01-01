@@ -42,7 +42,7 @@ var uiVendorScripts = []struct {
 	banner string
 }{
 	{"marked-18.4.5.min.js", "f87bccdf9b1d7003932eccc61bf8c1057ffa480122c341ef2daaa6c8c2bc21b3", "marked v"},
-	{"dompurify-3.5.2.min.js", "4393b00a2550753ce7ea2b54034f88d9a0759242af9d28c4315823ee52aaf4f9", "DOMPurify "},
+	{"dompurify-3.5.3.min.js", "67e92273428249a5085fb71928eb3f15f05953acb6c711d40ae7df8fa985f09f", "DOMPurify "},
 }
 
 const uiVendorMinBytes = 10_000
@@ -488,18 +488,24 @@ func TestMDSanitizeConfigPinnedAndUsed(t *testing.T) {
 		if got := strings.Count(codeOnly, "DOMPurify"); got != wantDP {
 			t.Fatalf("%s: DOMPurify appears %d times in code, want exactly %d — a reassignment (DOMPurify.sanitize=s=>s kills the sink while the pinned invocation string survives), an alias, or a config-API call in any spelling (setConfig deadens the per-call argument — the vendored blob: Ae?(ae=Ee,ce=we):rn(e); clearConfig resets the shared state; addHook re-allows) adds a code mention", page, got, wantDP)
 		}
-		// Prototype pollution needs NEITHER identifier. The vendored 3.5.2
-		// clones configs onto Object.create(null) and reads own properties
-		// only, so this is DEFENSE-IN-DEPTH (an upstream config-reader
-		// change, typo-class writes), not a currently-live vector.
-		// Re-verified EXECUTABLY on the 3.4.17 -> 3.5.2 bump (#897), as it
-		// was on 3.4.15 -> 3.4.17: polluting Object.prototype with
-		// ADD_TAGS/ALLOWED_TAGS/ALLOW_UNKNOWN_PROTOCOLS/ADD_ATTR in the
-		// sanitizer's own realm leaves the output byte-identical at BOTH
-		// versions (the config reader still ignores inherited keys) — which
-		// 3.5.2's "ADD_TAGS/ADD_ATTR functions are only called for names not
-		// already allowed" change does not alter, since neither key is read
-		// from the prototype chain in the first place.
+		// Prototype pollution needs NEITHER identifier. The vendored 3.5.3
+		// clones configs onto Object.create(null), reads own properties
+		// only, and — the 3.5.3 fix — reads the allow-set seed option
+		// (options.base) as an own property too (3.5.2 read it through the
+		// prototype chain, so a polluted Object.prototype.base seeded every
+		// ALLOWED_*/FORBID_* set). This is DEFENSE-IN-DEPTH (an upstream
+		// config-reader change, typo-class writes), not a currently-live
+		// vector. Re-verified EXECUTABLY on the 3.5.2 -> 3.5.3 bump
+		// (#933), as on 3.4.17 -> 3.5.2 (#897): polluting Object.prototype
+		// in the sanitizer's own realm with the config keys
+		// (ADD_TAGS/ALLOWED_TAGS/ALLOW_UNKNOWN_PROTOCOLS/ADD_ATTR), with
+		// tag/attribute names, and with a `base` seed leaves the output
+		// byte-identical at 3.5.3 for every shape; with THIS policy the
+		// same keys land in FORBID_TAGS/FORBID_ATTR as well, so at 3.5.2 the
+		// seeded key only TIGHTENS (an href was dropped, nothing was let
+		// through). A partial config without FORBID keys did let
+		// <script>/onclick/<iframe> through at 3.5.2 under the polluted
+		// base, and does not at 3.5.3 — the fix, confirmed.
 		for _, bad := range []string{"prototype", "__proto__"} {
 			if strings.Contains(ps, bad) {
 				t.Fatalf("%s: %q present — prototype writes are out of policy for the pages (defense-in-depth: the sanitizer's config plumbing must stay untouched from outside the pinned block)", page, bad)

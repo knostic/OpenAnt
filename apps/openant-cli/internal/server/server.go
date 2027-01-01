@@ -703,7 +703,7 @@ func sameOriginOK(r *http.Request) bool {
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	switch name {
-	case "marked-18.4.5.min.js", "dompurify-3.5.2.min.js":
+	case "marked-18.4.5.min.js", "dompurify-3.5.3.min.js":
 	default:
 		http.NotFound(w, r)
 		return
