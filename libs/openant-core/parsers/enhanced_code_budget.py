@@ -45,6 +45,7 @@ file list never names a dependency whose code was omitted.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
@@ -54,6 +55,40 @@ MAX_ENHANCED_CODE_CHARS_OPTION = "max_enhanced_chars"
 # The marker is one line; its length varies with the omitted count and the budget,
 # so the selection reserves room for the longest form before the count is known.
 _MARKER_ROOM = 160
+
+
+# The disclosure sentence truncation_marker produces, matched as a whole line so a
+# cap can carry it across its cut (#927).
+_DISCLOSURE_LINE_RE = re.compile(
+    r"^\.\.\. \[enhanced code truncated at \d+ chars: [^\n]*\(#721\)\]$", re.MULTILINE
+)
+
+
+def cap_keeping_disclosure(text: str, limit: int, marker: str = "\n... (truncated)") -> str:
+    """Cap ``text`` at ``limit`` the way the prompt builders always have (a cut and
+    ``marker``), but when the text carries the #721 disclosure line, keep its LAST
+    occurrence after the marker.
+
+    #927: an assembly may run one file boundary past its budget, and the prompt
+    caps cut exactly there - the disclosure that said what the assembler omitted
+    was the text they removed, replaced by a generic "(truncated)". The enhance
+    loop caps a primary whose disclosure is its last line; the verify stage caps
+    the same primary with the agent's include parts appended AFTER the disclosure,
+    so the line can sit mid-text - the last occurrence is the one kept."""
+    if len(text) <= limit:
+        return text
+    disclosure = _DISCLOSURE_LINE_RE.findall(text)
+    keep = f"\n{disclosure[-1]}" if disclosure else ""
+    cut = limit - len(marker) - len(keep)
+    if disclosure:
+        start = text.rfind(disclosure[-1])
+        if start < cut < start + len(disclosure[-1]):
+            # the cut would have landed inside the kept line: cut before it instead
+            cut = start
+    head = text[:cut]
+    if disclosure:
+        head = head.rstrip("\n")
+    return head + marker + keep
 
 
 def truncation_marker(omitted: int, budget: int, primary_truncated: bool = False) -> str:
