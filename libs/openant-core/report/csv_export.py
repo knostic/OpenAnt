@@ -30,6 +30,7 @@ import csv
 import sys
 import os
 from utilities.file_io import normalize_results, read_json
+from core.scan_census import format_census_human
 
 from core.verdict_taxonomy import (SEVERITIES as _SEVERITIES, SEVERITY_FINDING_VERDICTS,
                                   severity_display_verdict)
@@ -80,11 +81,10 @@ def _csv_safe(value):
     return s
 
 
-def _load_diff_block(experiment_path: str) -> dict | None:
-    """Look for the ``diff`` block in pipeline_output.json next to the
-    experiment file. Returns None for full scans / when not found.
-    Used to prepend an incremental-scan banner to CSV output.
-    """
+def _load_pipeline_output(experiment_path: str) -> dict | None:
+    """Read pipeline_output.json next to the experiment file (the optional
+    blocks the CSV prefixes its rows with). Returns None when absent or
+    unreadable."""
     exp_dir = os.path.dirname(os.path.abspath(experiment_path))
     candidate = os.path.join(exp_dir, "pipeline_output.json")
     if not os.path.exists(candidate):
@@ -98,12 +98,40 @@ def _load_diff_block(experiment_path: str) -> dict | None:
         # export degrades to no diff block, never dies on it
         print(f"WARNING: could not read {candidate}: {e}", file=sys.stderr)
         return None
-    if not isinstance(data, dict):
+    return data if isinstance(data, dict) else None
+
+
+def _load_diff_block(experiment_path: str) -> dict | None:
+    """Look for the ``diff`` block in pipeline_output.json next to the
+    experiment file. Returns None for full scans / when not found.
+    Used to prepend an incremental-scan banner to CSV output.
+    """
+    data = _load_pipeline_output(experiment_path)
+    if data is None:
         return None
     diff = data.get("diff")
     if isinstance(diff, dict) and diff.get("mode") == "incremental":
         return diff
     return None
+
+
+def _load_not_analyzed_census(experiment_path: str) -> dict | None:
+    """#928: the not-analyzed census (#718) as pipeline_output.json carries it
+    under ``pipeline_stats.not_analyzed`` - the same block the JSON envelope,
+    the HTML and SARIF reports and the human summary read. None when absent
+    or empty (a fully-analyzed scan prints no line)."""
+    data = _load_pipeline_output(experiment_path)
+    if data is None:
+        return None
+    stats = data.get("pipeline_stats")
+    census = stats.get("not_analyzed") if isinstance(stats, dict) else None
+    return census if isinstance(census, dict) and census else None
+
+
+def _format_census_line(census: dict) -> str:
+    """Format the leading "# Not analyzed: ..." comment line for the CSV - the
+    shared renderer the terminal summary and the human summary use."""
+    return f"# Not analyzed: {format_census_human(census)}"
 
 
 def _format_diff_banner(diff: dict) -> str:
@@ -302,13 +330,17 @@ def export_csv(experiment_path: str, dataset_path: str, output_path: str):
         'agentic_classification'
     ]
 
+    census = _load_not_analyzed_census(experiment_path)
     diff = _load_diff_block(experiment_path)
 
     with open(output_path, 'w', newline='', encoding='utf-8') as f:
+        # Comment lines preceding the header — most CSV consumers
+        # (Excel, Google Sheets, pandas with comment='#') ignore them,
+        # while still being human-readable when opened raw.
+        if census is not None:
+            # #928: the census above the incremental banner when one is present
+            f.write(_format_census_line(census) + "\n")
         if diff is not None:
-            # Comment line preceding the header — most CSV consumers
-            # (Excel, Google Sheets, pandas with comment='#') ignore it,
-            # while still being human-readable when opened raw.
             f.write(_format_diff_banner(diff) + "\n")
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
