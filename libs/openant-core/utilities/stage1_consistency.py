@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from utilities.llm_client import TokenTracker
 from utilities.llm import PhaseBinding, simple_text
 from core.analysis_core import split_unit_id
+from prompts._fence import Untrusted, collapse_inline
 from core.verdict_taxonomy import (
     DISCLOSURE_DROPPED, FINDING_VERDICT_ORDER, SEVERITY_FINDING_VERDICTS,
 )
@@ -158,7 +159,12 @@ def _extract_function_signature_pattern(route_key: str) -> str:
         # group a route on its method and path alone - the start line and the
         # callback index are positional, and the file is dropped so the helper's
         # cross-file intent (the same route handled in two places) holds
-        return f"{route.group('framework')}({route.group('method')}:{route.group('path')})"
+        # the key reaches the model as a group's identity: the parser-produced
+        # pieces pass through the choke point (#923's census) before the f-string
+        framework = collapse_inline(Untrusted(route.group("framework")))
+        method = collapse_inline(Untrusted(route.group("method")))
+        path = collapse_inline(Untrusted(route.group("path")))
+        return f"{framework}({method}:{path})"
 
     # Extract just the filename for grouping similar utilities across providers
     filename = file_part.rsplit("/", 1)[-1] if "/" in file_part else file_part
