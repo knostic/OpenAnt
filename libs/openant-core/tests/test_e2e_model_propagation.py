@@ -77,7 +77,7 @@ class _RecordingAdapter:
         # enhance loops to two iterations max.
         self._iteration = 0
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.calls.append(
             _Call(
                 model=model,

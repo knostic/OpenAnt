@@ -50,7 +50,7 @@ class _FakeAdapter:
         self.complete_calls: list[dict] = []
         type(self).instances.append(self)
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.complete_calls.append({"model": model})
         from utilities.llm import CompletionResult, TextBlock
         return CompletionResult(

@@ -77,7 +77,7 @@ class _RecordingAdapter:
     def __init__(self) -> None:
         self.models_seen: list[str] = []
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.models_seen.append(model)
         # Return a benign JSON-ish text payload; the callers under test only
         # need *a* response, not a specific shape.

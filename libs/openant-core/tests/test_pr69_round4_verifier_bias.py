@@ -83,7 +83,7 @@ class _UnparseableTextAdapter:
     def __init__(self):
         self.calls = 0
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.calls += 1
         # No '{' .. '}' anywhere => _try_parse_text_response returns None
         # and stop_reason == "end_turn" => falls through to the :380 path.
@@ -105,7 +105,7 @@ class _NoToolCallsAdapter:
     def __init__(self):
         self.calls = 0
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.calls += 1
         return CompletionResult(
             content=[TextBlock("partial reasoning that got cut off")],
@@ -125,7 +125,7 @@ class _MaxIterationsAdapter:
     def __init__(self):
         self.calls = 0
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.calls += 1
         # An unknown tool keeps the loop going: ToolExecutor returns
         # {"error": ...} (never raises) and no `finish` is seen, so the
@@ -149,7 +149,7 @@ class _FinishWithoutAgreeAdapter:
     def __init__(self):
         self.calls = 0
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.calls += 1
         return CompletionResult(
             content=[ToolUseBlock(

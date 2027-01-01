@@ -47,7 +47,7 @@ class _TruncatedFinishAdapter:
     supports_tools = True
     pricing = {"claude-x": {"input": 1.0, "output": 1.0}}
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         return CompletionResult(
             content=[ToolUseBlock(id="t1", name="finish",
                                   input={"agree": False, "correct_finding": "safe"})],
@@ -61,7 +61,7 @@ class _CompleteFinishAdapter:
     supports_tools = True
     pricing = {"claude-x": {"input": 1.0, "output": 1.0}}
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         return CompletionResult(
             content=[ToolUseBlock(id="t1", name="finish",
                                   input={"agree": True, "correct_finding": "vulnerable"})],

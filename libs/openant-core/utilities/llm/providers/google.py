@@ -336,6 +336,7 @@ class GoogleAdapter:
         messages: list[Message],
         max_tokens: int,
         tools: Optional[list[ToolDef]] = None,
+        cache_system_prefix: bool = False,
     ) -> CompletionResult:
         contents = [_message_to_gemini(m) for m in messages]
         config_kwargs: dict[str, Any] = {"max_output_tokens": max_tokens}

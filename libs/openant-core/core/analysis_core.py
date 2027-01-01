@@ -489,7 +489,9 @@ def analyze_unit(
     # #569 (choice c): the budget-retry path passes a raised cap — the
     # deterministic length-empty class gets one retry that attacks the
     # cause (the budget) instead of a same-cap coin flip.
-    response = simple_text(binding, prompt, system=system_prompt,
+    # #692: the analyze stage's stable system prefix opts into prompt caching
+    # (5-minute TTL, the maintainer's ruling of 2026-09-24)
+    response = simple_text(binding, prompt, system=system_prompt, cache_system_prefix=True,
                            max_tokens=max_tokens) if max_tokens else \
         simple_text(binding, prompt, system=system_prompt)
     elapsed = (datetime.now() - start_time).total_seconds()

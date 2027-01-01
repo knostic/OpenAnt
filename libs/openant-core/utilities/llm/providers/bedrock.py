@@ -250,6 +250,7 @@ class BedrockAdapter:
         messages: list[Message],
         max_tokens: int,
         tools: Optional[list[ToolDef]] = None,
+        cache_system_prefix: bool = False,
     ) -> CompletionResult:
         # supports_tools=True so we don't gate-check `tools` here —
         # the contract allows tools through.
@@ -261,7 +262,12 @@ class BedrockAdapter:
             "extra_body": {"anthropic_version": BEDROCK_BODY_API_VERSION},
         }
         if system is not None:
-            request["system"] = system
+            # #692: the same 5-minute cache_control block for Claude on Bedrock
+            if cache_system_prefix:
+                request["system"] = [{"type": "text", "text": system,
+                                     "cache_control": {"type": "ephemeral"}}]
+            else:
+                request["system"] = system
         if tools:
             request["tools"] = [_tool_to_anthropic(t) for t in tools]
         # #625: the configured thinking policy, verbatim. Absent ⇒ NO key —

@@ -118,7 +118,7 @@ class _FakeAdapter:
         self.calls = []
         self._outcomes = list(outcomes)
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.calls.append(
             {"model": model, "system": system, "messages": messages, "max_tokens": max_tokens}
         )

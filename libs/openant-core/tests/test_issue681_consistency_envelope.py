@@ -154,7 +154,7 @@ def test_e2e_consistency_rewrite_threads_to_every_surface(tmp_path, monkeypatch)
             self._responses = responses
             self._n = 0
 
-        def complete(self, *, model, system, messages, max_tokens, tools=None):
+        def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
             self._n += 1
             resp = self._responses[min(self._n, len(self._responses)) - 1]
             return CompletionResult(

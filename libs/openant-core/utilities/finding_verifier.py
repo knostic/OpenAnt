@@ -575,12 +575,15 @@ class FindingVerifier:
             # returns immediately after its own record_call, so this handler
             # can only fire on a path no other record took.
             try:
+                # #692: the verify stage's stable system prefix opts into prompt
+                # caching (5-minute TTL, the maintainer's ruling of 2026-09-24)
                 response = self.binding.adapter.complete(
                     model=self.binding.model,
                     max_tokens=MAX_TOKENS_PER_RESPONSE,
                     system=system_prompt,
                     tools=self._tool_defs,
                     messages=messages,
+                    cache_system_prefix=True,
                 )
             except Exception as exc:
                 # Only LLMResponseError carries the raising turn's usage;

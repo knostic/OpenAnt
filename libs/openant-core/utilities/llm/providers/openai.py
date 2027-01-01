@@ -392,6 +392,7 @@ class OpenAIAdapter:
         messages: list[Message],
         max_tokens: int,
         tools: Optional[list[ToolDef]] = None,
+        cache_system_prefix: bool = False,
     ) -> CompletionResult:
         if _use_responses_api(model, self._use_responses_api_override):
             return self._complete_responses(model, system, messages, max_tokens, tools)

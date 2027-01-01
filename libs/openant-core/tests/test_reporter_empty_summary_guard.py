@@ -36,7 +36,7 @@ class _Adapter:
     def __init__(self, text):
         self._text = text
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         # Match the real keyword-only adapter signature so a wrong call fails
         # loudly, and resolve TextBlock at CALL TIME exactly as the generator
         # does (its `from utilities.llm import TextBlock` is inside the function).

@@ -23,7 +23,7 @@ class _RecordingAdapter:
         self._response = response
         self.calls: list[dict] = []
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.calls.append(
             {
                 "model": model,

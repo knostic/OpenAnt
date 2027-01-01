@@ -29,7 +29,7 @@ class _FakeAdapter:
     name = "anthropic"
     supports_tools = True
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):  # pragma: no cover
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):  # pragma: no cover
         raise AssertionError("adapter must not be called")
 
     def validate(self, model):  # pragma: no cover

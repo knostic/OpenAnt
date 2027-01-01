@@ -68,6 +68,7 @@ def simple_completion(
     # See DEFAULT_MAX_TOKENS above for why this is 20000, not 8192.
     max_tokens: int = DEFAULT_MAX_TOKENS,
     tracker: Optional[TokenTracker] = None,
+    cache_system_prefix: bool = False,
 ) -> CompletionResult:
     """Send one user-prompt completion, return the raw result.
 
@@ -81,11 +82,15 @@ def simple_completion(
 
     messages = [Message(role="user", content=[TextBlock(prompt)])]
     try:
+        # the kwarg rides only when set: a default call keeps the exact
+        # pre-#692 signature (every adapter and test double accepts it as before)
+        extra = {"cache_system_prefix": True} if cache_system_prefix else {}
         result = binding.adapter.complete(
             model=binding.model,
             system=system,
             messages=messages,
             max_tokens=max_tokens,
+            **extra,
         )
     except LLMResponseError as exc:
         # #537: a rejected completion's returned usage is recorded BEFORE
@@ -154,8 +159,13 @@ def simple_text(
     # See DEFAULT_MAX_TOKENS above for why this is 20000, not 8192.
     max_tokens: int = DEFAULT_MAX_TOKENS,
     tracker: Optional[TokenTracker] = None,
+    cache_system_prefix: bool = False,
 ) -> str:
     """Send one user-prompt completion, return the concatenated text reply.
+
+    #692: ``cache_system_prefix`` opts the call's stable system prefix into
+    prompt caching (honoured by the Anthropic-shaped adapters, ignored by the
+    others); the maintainer's ruling scopes it to the two stages' prefixes.
 
     Args:
         binding: Phase binding from :meth:`PhaseRegistry.get`. The
@@ -175,7 +185,8 @@ def simple_text(
         use ``binding.adapter.complete()`` directly.
     """
     result = simple_completion(
-        binding, prompt, system=system, max_tokens=max_tokens, tracker=tracker
+        binding, prompt, system=system, max_tokens=max_tokens, tracker=tracker,
+        cache_system_prefix=cache_system_prefix,
     )
     # #512: a truncated reply is otherwise a SILENT quality degradation —
     # reasoning models can spend the whole budget on hidden reasoning and

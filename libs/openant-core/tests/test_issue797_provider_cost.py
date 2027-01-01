@@ -79,7 +79,7 @@ class _Adapter:
         self._result = result
         self._response = response
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         if self._response is not None:
             from utilities.llm.providers.openrouter import _response_to_unified
             return _response_to_unified(self._response,
@@ -265,7 +265,7 @@ def test_the_agent_accumulates_per_turn_provider_costs(monkeypatch, tmp_path):
         supports_tools = True
         pricing = {}
 
-        def complete(self, *, model, system, messages, max_tokens, tools=None):
+        def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
             return _turn()
 
     binding = PhaseBinding(phase="enhance",
@@ -336,7 +336,7 @@ def _agent_drive(monkeypatch, turn_fn, *, finish_serves=None):
         supports_tools = True
         pricing = {}
 
-        def complete(self, *, model, system, messages, max_tokens, tools=None):
+        def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
             return turn_fn()
 
     def _execute(self, tool_name, tool_input):

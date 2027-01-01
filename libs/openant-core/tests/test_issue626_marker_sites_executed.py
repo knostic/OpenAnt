@@ -377,7 +377,7 @@ class _LLRFakeAdapter:
     def __init__(self, responses=None):
         self._responses = list(responses or [])
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         from utilities.llm import CompletionResult, TextBlock
 
         text = self._responses.pop(0) if self._responses else '{"signals": []}'

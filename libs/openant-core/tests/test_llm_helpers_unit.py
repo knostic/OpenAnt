@@ -55,7 +55,7 @@ class _AdapterWithPricing:
         "claude-sonnet-4-20250514": {"input": 3.00, "output": 15.00},
     }
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):  # pragma: no cover - unused
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):  # pragma: no cover - unused
         raise NotImplementedError
 
     def validate(self, model):
@@ -74,7 +74,7 @@ class _AdapterWithoutPricing:
     name = "byo-provider"
     supports_tools = False
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):  # pragma: no cover - unused
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):  # pragma: no cover - unused
         raise NotImplementedError
 
     def validate(self, model):
@@ -139,7 +139,7 @@ class _ScriptedValidateAdapter:
         self._exc = exc
         self.validate_calls: list[str] = []
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):  # pragma: no cover - unused
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):  # pragma: no cover - unused
         raise NotImplementedError
 
     def validate(self, model):

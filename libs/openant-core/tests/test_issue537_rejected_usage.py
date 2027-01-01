@@ -48,7 +48,7 @@ class RejectingAdapter:
         self._usage = usage
         self.calls = 0
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.calls += 1
         raise LLMResponseError(
             "openai returned an empty completion",
@@ -67,7 +67,7 @@ class OkThenRejectAdapter:
         self._usage = usage
         self.n = 0
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.n += 1
         if self.n == 1:
             return CompletionResult(
