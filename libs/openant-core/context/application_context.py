@@ -104,7 +104,9 @@ class UnsupportedApplicationTypeError(Exception):
             f"Unsupported application type: '{detected_type}'\n"
             f"Supported types: {supported}\n"
             f"OpenAnt currently only supports security analysis for these application types.\n"
-            f"To analyze this repository, create a manual OPENANT.md override file."
+            f"To analyze this repository, create a manual OPENANT.md override file: a\n"
+            f"Markdown file with a ```json code block or YAML frontmatter that declares\n"
+            f"`application_type` and `purpose` (see context/OPENANT_TEMPLATE.md)."
         )
         super().__init__(message)
 
@@ -707,6 +709,17 @@ def check_manual_override(repo_path: Path) -> ApplicationContext | None:
                         return _application_context_from_override(data, filename)
                     except ImportError:
                         print("Warning: PyYAML not installed, cannot parse YAML frontmatter", file=sys.stderr)
+                else:
+                    # #735: the file was found and read, but neither shape matched.
+                    # Falling through to the next candidate silently left an operator's
+                    # hand-written override ignored with no trace (prose only, an
+                    # untagged or uppercase-tagged fence, an unclosed fence, a BOM or a
+                    # blank line before the frontmatter, an empty file). Say what was
+                    # found and what the loader needed.
+                    print(f"Warning: {filename} was found but neither a ```json block nor "
+                          f"YAML frontmatter matched, so it is ignored. Declare "
+                          f"application_type and purpose in a ```json block or YAML "
+                          f"frontmatter (see context/OPENANT_TEMPLATE.md).", file=sys.stderr)
 
         except Exception as e:
             print(f"Warning: Could not parse {filename}: {e}", file=sys.stderr)
