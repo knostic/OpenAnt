@@ -239,7 +239,7 @@ def test_unknown_receiver_member_no_enclosing_type_fanout(tmp_path):
 def test_bare_self_call_still_uses_enclosing_type(tmp_path):
     """Control: a genuine bare call `foo()` inside a type still prefers the enclosing
     type (only unknown-receiver MEMBER calls skip that heuristic)."""
-    _, cg = build(tmp_path, {"a.swift": "struct T { func a() { b() } func b() {} }"})
+    _, cg = build(tmp_path, {"a.swift": "struct T { func a() { b() }; func b() {} }"})
     assert ("T.a", "T.b") in edges(cg)
 
 
