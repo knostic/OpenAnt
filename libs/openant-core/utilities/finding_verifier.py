@@ -86,6 +86,7 @@ from prompts.verification_prompts import (
     get_verification_system_prompt,
     get_consistency_check_prompt
 )
+from core.analysis_core import split_unit_id
 from core.verdict_taxonomy import DISCLOSURE_DROPPED, FINDING_VERDICT_ORDER
 
 # #448 (wave r1, three axes): the correction targets are the verify `finish`
@@ -334,6 +335,20 @@ def _resolve_stage1_finding(result: dict) -> str:
     """
     return str(result.get("finding") or result.get("verdict") or "inconclusive").lower()
 
+
+
+def _pattern_key_for_route_key(route_key: str) -> str:
+    """Group by file and function signature pattern
+    (e.g., "pkg/logger/console.go:*Msg.json" groups all json methods).
+    #925: the split is the unit-id contract's (the FIRST colon) - a route id's
+    function part carries colons of its own."""
+    if ":" not in route_key:
+        return route_key
+    file_part, func_part = split_unit_id(route_key)
+    # Normalize function name to find similar patterns
+    # e.g., "errorMsg.json" and "infoMsg.json" -> "*Msg.json"
+    normalized_func = re.sub(r'^[a-z]+Msg', '*Msg', func_part)
+    return f"{file_part}:{normalized_func}"
 
 def _more_severe(a: str, b: str) -> str:
     """Return the more-severe of two verdicts per FINDING_VERDICT_ORDER
@@ -1652,17 +1667,7 @@ class FindingVerifier:
             # Extract pattern key from route_key
             route_key = result.get("route_key", "")
 
-            # Group by file and function signature pattern
-            # e.g., "pkg/logger/console.go:*Msg.json" groups all json methods
-            if ":" in route_key:
-                file_part, func_part = route_key.rsplit(":", 1)
-
-                # Normalize function name to find similar patterns
-                # e.g., "errorMsg.json" and "infoMsg.json" -> "*Msg.json"
-                normalized_func = re.sub(r'^[a-z]+Msg', '*Msg', func_part)
-                pattern_key = f"{file_part}:{normalized_func}"
-            else:
-                pattern_key = route_key
+            pattern_key = _pattern_key_for_route_key(route_key)
 
             if pattern_key not in groups:
                 groups[pattern_key] = []

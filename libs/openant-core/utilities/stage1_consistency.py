@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from utilities.llm_client import TokenTracker
 from utilities.llm import PhaseBinding, simple_text
+from core.analysis_core import split_unit_id
 from core.verdict_taxonomy import (
     DISCLOSURE_DROPPED, FINDING_VERDICT_ORDER, SEVERITY_FINDING_VERDICTS,
 )
@@ -120,6 +121,12 @@ Respond with JSON:
 }}"""
 
 
+# a synthesized route id: ``<framework>(<METHOD>:<path>:<start line>:<index>)``
+_SYNTHESIZED_ROUTE_ID_RE = re.compile(
+    r"^(?P<framework>[A-Za-z_][A-Za-z_0-9]*)\((?P<method>[A-Z]+):(?P<path>.*):(?P<line>\d+):(?P<index>\d+)\)$"
+)
+
+
 def _extract_function_signature_pattern(route_key: str) -> str:
     """
     Extract a normalized function signature pattern from a route key.
@@ -132,7 +139,19 @@ def _extract_function_signature_pattern(route_key: str) -> str:
     if ":" not in route_key:
         return route_key
 
-    file_part, func_part = route_key.rsplit(":", 1)
+    # #925: split on the FIRST colon (the unit_generator's contract, split_unit_id):
+    # a JavaScript route id is ``express(GET:/items/:id:3:0)`` - the method, the
+    # path, the handler's start line and the callback index joined by colons -
+    # and the last-colon split read the file as ``a.js:express(GET:/items/:id:3``
+    # and the function as ``0)``, grouping unrelated handlers that shared a
+    # last path segment, a start line and an index.
+    file_part, func_part = split_unit_id(route_key)
+    route = _SYNTHESIZED_ROUTE_ID_RE.match(func_part)
+    if route:
+        # group a route on its method and path alone - the start line and the
+        # callback index are positional, and the file is dropped so the helper's
+        # cross-file intent (the same route handled in two places) holds
+        return f"{route.group('framework')}({route.group('method')}:{route.group('path')})"
 
     # Extract just the filename for grouping similar utilities across providers
     filename = file_part.rsplit("/", 1)[-1] if "/" in file_part else file_part
