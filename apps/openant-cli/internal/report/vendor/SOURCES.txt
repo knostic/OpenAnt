@@ -33,30 +33,119 @@
 #         channel history are in git.
 #   sha256: 9c146ec362d03090688714f48f0241b4262ea6b19c819bbe020c75a6526d477e
 #
-# chart-4.6.4.umd.min.js
-#   source: https://cdn.jsdelivr.net/npm/chart.js@4.6.4/dist/chart.umd.min.js
-#   npm anchor: registry.npmjs.org/chart.js/-/chart.js-4.6.4.tgz
-#     dist.integrity: sha512-gY/VvLgTTN1lLn3CPDjkaNp3SGj8rYbE0mQy3DAGJO4Gi8wyRz3045j8srUntjZpJCwErHBJ/bww1X9OGnZdAQ==
-#     dist.shasum (sha1): 93ff37901c9bb94580dfbbc9d1b029146dd83099
-#     (the fetched tarball hashes to BOTH published values; its inner
-#      dist/chart.umd.min.js — the path npm's own jsdelivr/unpkg fields name —
-#      is the bytes below, and the jsdelivr CDN copy is byte-identical to the
-#      tarball's; both verified 2026-12-28)
-#   sha256: 372b48e7d4d88925b6209150e6089664f6fa8665bddf265d9996498c4d9f1f2f
-#   bump note (#891): renovate's chart.js manager is a NOTIFIER, not a fixer —
+# chart-4.6.5.umd.min.js
+#   source: https://cdn.jsdelivr.net/npm/chart.js@4.6.5/dist/chart.umd.min.js
+#   npm anchor: registry.npmjs.org/chart.js/-/chart.js-4.6.5.tgz
+#     dist.integrity: sha512-VGHuiFGRQhUGgMZ/VZGPinNXE+cKX3UsuAVUDdOtRkn1JiRcVDOAyjnaHN2bJ0//O953IdCARYE7uvKV0I8Fow==
+#     dist.shasum (sha1): caf895d5765ecb076868a359ae37146b365992eb
+#     dist.tarball sha256 (extra): 13e21f1d984232a3bdf15ea483c2ef4b7d41813616809872ec7ee52b91623f6e
+#     gitHead: 01510e549428665e46b2fdd5b8a0592b44ce19de
+#     (the fetched tarball, 1,787,700 B, hashes to BOTH published values —
+#      sha512 re-derived by openssl AND python hashlib, sha1 by shasum AND
+#      python; its inner dist/chart.umd.min.js — the path npm's own
+#      jsdelivr/unpkg fields name — is the bytes below; both verified
+#      2027-01-01)
+#   sha256: 99af592fbaaca961ba462ba007b9594b87fd57282f030787e8ffaa1508effba8
+#     232,755 bytes (4.6.4 was 225,797: +6,958 B, +3.1%), banner
+#     "Chart.js v4.6.5" (the only version string in the file: 0 occurrences
+#     of 4.6.4). Byte shape unchanged from 4.6.4: LF only, no CR, trailing
+#     newline present, and the same trailing sourceMappingURL comment
+#     referencing a map the report never ships — cosmetic.
+#     CROSS-CHECKS, both directions, executed 2027-01-01: (a) the jsDelivr
+#     copy of chart.js@4.6.5/dist/chart.umd.min.js AND the unpkg copy of
+#     the same path are each BYTE-IDENTICAL to the registry tarball's
+#     inner file (cmp; same sha256, 232,755 B); (b) the SUPERSEDED 4.6.4
+#     tarball was re-fetched: its sha512 and sha1 still match the 4.6.4
+#     record this entry replaces, and its inner file is BYTE-IDENTICAL to
+#     the committed 4.6.4 blob (372b48e7…, 225,797 B) — the previous entry
+#     was genuine and the extraction convention is unchanged.
+#   bump note (#953): renovate's chart.js manager is a NOTIFIER, not a fixer —
 #     its branch rewrote the name literals and left the blob and this record
-#     behind, by design (see renovate.json). PR #891 did exactly that again:
-#     every reference moved to 4.6.4 while the 4.6.1 blob stayed, so
-#     `go:embed vendor/chart-4.6.4.umd.min.js` matched no file and the Go
-#     build failed on all three OSes (it also carried the 4.6.1 digest
-#     forward under the 4.6.4 name). This section, the blob and the
-#     report_vendor_test.go pin were produced by the manual #332 recipe. The
-#     4.6.1 blob was DELETED by this bump (its bytes and sha256
-#     87364cc2b2a76a6684929e7d6b80b18a897794db38400caff1fcf1791c6925d2 are in
-#     git), the same way the 4.5.1 blob was retired before it.
+#     behind, by design (see renovate.json). PR #953 did exactly that again:
+#     every reference moved to 4.6.5 while the 4.6.4 blob stayed, so
+#     `go:embed vendor/chart-4.6.5.umd.min.js` matched no file and the Go
+#     build failed (it also carried the 4.6.4 digest forward under the 4.6.5
+#     name, and left the dev-only Python CDN pin in
+#     libs/openant-core/report/html_report.py and its #502 cross-surface
+#     hash test on 4.6.4). This section, the blob, the report_vendor_test.go
+#     pin, the Python pin + its test tuple and the csp_test.go re-justify
+#     were produced by the manual #332 recipe, all in one commit. The 4.6.4
+#     blob was DELETED by this bump (its bytes and sha256
+#     372b48e7d4d88925b6209150e6089664f6fa8665bddf265d9996498c4d9f1f2 are in
+#     git), the same way the 4.6.1 blob was retired before it.
 #     Re-justified on these bytes at vendoring time, not assumed: 0 matches for
-#     `new Function(`/`eval(` (the #578-A CSP no-unsafe-eval premise) and 0 for
-#     the four html/template breakout tokens.
+#     `new Function(`/`eval(` (the #578-A CSP no-unsafe-eval premise; the same
+#     `grep -o "new Function(\|[^A-Za-z_.]eval("` over internal/report/vendor/
+#     *.js the csp_test.go comment records) and 0 for the four html/template
+#     breakout tokens (`</script`, `<!--`, `-->`, `<script`).
+#     PYTHON CROSS-SURFACE PIN (#502): the dev-only HTML report's CDN URL moved
+#     to chart.js@4.6.5 and its SRI to
+#     sha256-ma9ZL7qsqWG6RiugB7lZS4f9VygvAweH6P+qFQjv+6g= (base64 of the
+#     sha256 digest above — the 4.6.4 SRI decoded to the 4.6.4 digest, so the
+#     convention is unchanged), and the test's (url, filename) tuple moved
+#     with it; tests/test_report_html_cdn_pin_sri.py: 2 passed.
+#     Upstream delta 4.6.4 -> 4.6.5: ONE release, 134 named items (8
+#     performance, 85 bug fixes, 1 types, 32 documentation, 8 development),
+#     re-derived from the upstream GitHub release note for v4.6.5
+#     (published 2027-01-01T19:08:19Z; the registry publish time is
+#     2027-01-01T19:10:35Z; dist-tags.latest = 4.6.5), not from the renovate
+#     body. gitHead 75ccd56e… (4.6.4) -> 01510e54… (4.6.5). The note does not
+#     say this release is identical to an earlier one. NO CVE/GHSA/advisory
+#     IDs: this is a currency/hygiene bump, not a claim that a known
+#     exploit is closed.
+#     REACH, by the upstream item TITLES (not by tracing each commit): the
+#     report pages' only Chart.js usage is two `type: 'pie'` charts
+#     (unitChart, fileChart) with the datalabels plugin, responsive: true,
+#     maintainAspectRatio: true, the legend hidden, numeric datasets and
+#     string labels (overview.gohtml, report-reskin.gohtml). ON that path
+#     by title: pie/doughnut/arc drawing and hit-testing (#12831 object
+#     dataset values in pie/doughnut, #12733 a pie dataset with a stack,
+#     #12885, #12787 a partial circle past a full turn, #12722, #12772 and
+#     #12887 radial/arc hover), label measurement and generateLabels
+#     (#12822 labels that name Object.prototype members — reachable: a
+#     scanned file may be named "constructor"; #12596 undefined
+#     data/labels/datasets), the responsive/resize/animation lifecycle
+#     (#12721, #12815, #12872, #12905, #12758, #12753, #12735, #12816,
+#     #12785, #12821, #12781), and core parsing/config (#12760 isNumber,
+#     #12915 a scriptable option that throws, #12636 a cyclic _fallback,
+#     #12648, #12691, #12807 Array.from on Sets for prototype.js). OFF this
+#     app's path: the Cartesian scales (category, linear, logarithmic,
+#     time — #12838, #12814, #12650, #12825, #12749, #12770, #12826, #12801,
+#     #12780, #12693, #12726, #12882), decimation (#12912, #12855, #12833,
+#     #12804), bar/line/scatter/radar/filler drawing (#12755, #12844,
+#     #12918, #12938, #12779, #12937, #12835, #12852, #12751, #12739),
+#     the external HTML tooltip, dedicated workers (#12503), and every
+#     documentation/test/chore item.
+#     RENDER DIFFERENTIAL, out-of-band at vendoring time. (1) The real
+#     browser: TestBrowserSmoke ran for real on this tree (OPENANT_BROWSER_
+#     TESTS=1; playwright 1.66.1 + chromium 1260, already installed): 5
+#     pages, 0 unexpected CSP violations, canaries clean, golden matched —
+#     golden_expected.html does not move on this bump. (2) A canvas
+#     differential, because chart.js renders to canvas: the 4.6.4 blob vs
+#     these bytes, each in its own fresh chromium page, the repo's own
+#     datalabels plugin on both sides, chartOptions and the pie data
+#     config copied verbatim from the templates; 8 shapes (the browser
+#     smoke's two datasets, Object.prototype-member labels, <5% slices
+#     where the formatter returns '', one 100% slice, a zero-value slice,
+#     20 slices, a long label) x 2 modes (the pages' default animated path
+#     after settling, and animation:false) = 16 runs: the settled PNG frame
+#     is byte-identical 16/16 and the arc geometry (centre, radii, angles)
+#     is equal 16/16, with 0 page errors. Positive control: 8 distinct
+#     PNG hashes across the runs — the canvases are rendered content, not
+#     blank.
+#     STATED LIMITS, honestly: (1) the canvas differential compares the
+#     SETTLED frame only; mid-animation frames, hover, resize during an
+#     animation, detach/reattach, destroy and page zoom / pixel-ratio
+#     changes — where most of the 85 fixes sit — are not shaped. (2) The 8
+#     shapes are hand-built, not a sweep over real scan reports; a change
+#     reachable only from data no shape spells is invisible to them, and
+#     134 items cannot each get a shape. (3) The reach classification is
+#     by title, not by diff. (4) The 8 performance items were NOT benchmarked
+#     here — the +6,958 B is not shown to buy the claimed speedups. (5) The
+#     canvas harness page is bare: the CSP half of the contract is
+#     TestBrowserSmoke, which did run. (6) The dev-only Python CDN report
+#     was not opened in a browser; its pin is verified by the cross-surface
+#     hash test only.
 #
 # chartjs-plugin-datalabels-2.2.0.min.js
 #   source: https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js
