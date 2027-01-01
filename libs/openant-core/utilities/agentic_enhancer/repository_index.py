@@ -21,7 +21,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from utilities.file_io import read_json
+from utilities.file_io import read_json, descriptor_matches_confined_path
 
 
 # #731: the agent tool's section ceiling — the lines read for one
@@ -309,6 +309,16 @@ class RepositoryIndex:
             self.last_read_refusal = (
                 f"{full_path.name} is not a regular file (mode {info.st_mode:o}); "
                 "a FIFO or device would block the enhance step indefinitely")
+            return None
+        # #919: verify what was OPENED, not what was checked. The confinement
+        # check above ran over the resolved path and os.open then walked every
+        # component again; a directory replaced by a symlink after the resolve
+        # is followed at the open. The no-follow walk from the repo root must
+        # reach the same inode, or the read is refused.
+        swapped = descriptor_matches_confined_path(fd, full_path, repo_root)
+        if swapped is not None:
+            os.close(fd)
+            self.last_read_refusal = f"{full_path.name}: {swapped}; refusing to read it"
             return None
 
         parts: list[str] = []
