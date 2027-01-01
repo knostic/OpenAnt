@@ -72,6 +72,8 @@ from __future__ import annotations
 
 import json
 import re
+
+from prompts._fence import fence_block  # #924: the length-adaptive fence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -99,7 +101,8 @@ _AMENDMENT_LLM_TAG = "existing_test_amendment"
 # be sure).
 _MAX_SOURCE_CHARS_PER_FILE = 20_000
 
-_FENCE_RE = re.compile(r"^```[a-zA-Z]*\n|\n```\s*$")
+# #924: the fence may be longer than three backticks (fence_block picks the run)
+_FENCE_RE = re.compile(r"^`{3,}[a-zA-Z]*\n|\n`{3,}\s*$")
 
 _STATUS_NOT_ATTEMPTED = "not_attempted"
 _STATUS_NO_AMENDMENT_JUSTIFIED = "no_amendment_justified"
@@ -244,7 +247,7 @@ def _build_amendment_prompt(
         if file_path not in seen_files:
             seen_files.add(file_path)
             source = _read_source_capped(Path(repo_root) / file_path)
-            parts.append(f"\n```\n{source}\n```\n\n")
+            parts.append(f"\n{fence_block(source)}\n\n")
         else:
             parts.append("(source already shown above for another test id in this same file)\n\n")
     return "".join(parts)
