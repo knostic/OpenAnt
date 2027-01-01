@@ -31,6 +31,11 @@ func NewScanner(repoPath string, skipTests bool) *Scanner {
 		"build":        true,
 		"bin":          true,
 		".cache":       true,
+		// #734: Yarn's vendored release cache (a bundled yarn-*.cjs binary
+		// became 2,410 units on one campaign run); the hidden-directory rule
+		// above already prunes it — the entry keeps the name lists in
+		// agreement with the single ruling (config/languages.json skip_dirs)
+		".yarn": true,
 	}
 
 	return &Scanner{
