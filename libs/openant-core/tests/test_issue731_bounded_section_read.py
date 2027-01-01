@@ -240,7 +240,9 @@ def test_a_constructor_failure_closes_the_descriptor(tmp_path, monkeypatch):
     monkeypatch.setitem(ri.__dict__, "open", failing_open)
     before = set(os.listdir("/dev/fd")) if pathlib.Path("/dev/fd").is_dir() else set()
     assert idx.read_file_section("src/a.py", 1, 2) is None
-    assert idx.last_read_refusal is None
+    # #920: an I/O failure on an existing file is "unreadable", with the reason
+    # kept - no longer the silent None of the base
+    assert idx.last_read_status == "unreadable" and "could not be read" in (idx.last_read_refusal or "")
     if before:
         assert set(os.listdir("/dev/fd")) == before, set(os.listdir("/dev/fd")) - before
 
@@ -366,7 +368,9 @@ def test_the_read_side_no_longer_materializes_the_whole_file():
     file (readlines) and it fstats the non-blockingly opened descriptor before it reads."""
     import inspect
     from utilities.agentic_enhancer.repository_index import RepositoryIndex
-    src = inspect.getsource(RepositoryIndex.read_file_section)
+    # #920 moved the body into _read_section (read_file_section is the compat
+    # wrapper); the pins read the body
+    src = inspect.getsource(RepositoryIndex._read_section)
     assert "readlines()" not in src, "the whole file is still materialized before the slice"
     import re
     # r3-F1: the CALLS, not the prose — a docstring can satisfy a bare token
