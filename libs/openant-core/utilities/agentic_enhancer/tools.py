@@ -18,7 +18,7 @@ Classes:
 
 import json
 
-from .repository_index import RepositoryIndex
+from .repository_index import MAX_SECTION_CHARS, RepositoryIndex
 
 
 # Tool definitions for Anthropic API
@@ -332,13 +332,24 @@ class ToolExecutor:
 
         if not file_path:
             return {"error": "file_path is required"}
+        # r1-F2: the model sends strings or nulls for the integer slots — the
+        # reader takes ints; refuse the shape instead of surfacing a raw
+        # TypeError string as the tool's error
+        if not isinstance(start_line, int) or not isinstance(end_line, int) \
+                or isinstance(start_line, bool) or isinstance(end_line, bool):
+            return {"error": "start_line and end_line must be integers"}
 
-        content = self.index.read_file_section(file_path, start_line, end_line)
+        # #731: the agent's read is bounded (the section ceiling) and a
+        # special file is refused before the open, with the reason reported
+        content = self.index.read_file_section(
+            file_path, start_line, end_line, max_chars=MAX_SECTION_CHARS)
 
         if content is None:
+            refusal = getattr(self.index, "last_read_refusal", None)
             return {
                 "found": False,
-                "message": f"Could not read '{file_path}' (file may not exist or repository path not set)"
+                "message": (f"Refused to read '{file_path}': {refusal}" if refusal else
+                            f"Could not read '{file_path}' (file may not exist or repository path not set)")
             }
 
         return {

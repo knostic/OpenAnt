@@ -14,11 +14,22 @@ Functions:
     load_index_from_file: Load index from analyzer_output.json file
 """
 
+import os
 import re
+import stat
+import threading
 from pathlib import Path
 from typing import Optional
 
 from utilities.file_io import read_json
+
+
+# #731: the agent tool's section ceiling — the lines read for one
+# read_file_section call are capped so a single huge line, or an end_line far
+# past the file, never grows the read (the output side caps the tool result at
+# 24,000 chars anyway); callers that read a patched file's exact source pass
+# max_chars=None and read the section uncapped.
+MAX_SECTION_CHARS = 64 * 1024
 
 
 class RepositoryIndex:
@@ -36,11 +47,26 @@ class RepositoryIndex:
             repo_path: Repository root path (for file reading)
         """
         self.repo_path = Path(repo_path) if repo_path else None
+        # #731: why the last read_file_section refused a path (a non-regular
+        # file), or None — the agent tool reports it instead of "may not exist".
+        # Kept per THREAD (r8-F1): the enhance loop shares one index across
+        # its worker pool, so a plain attribute would let one worker's read
+        # attach another worker's reason to its own result.
+        self._read_refusal = threading.local()
         self.functions = {}  # function_id -> function_data
         self.by_name = {}    # function_name -> [function_ids]
         self.by_file = {}    # file_path -> [function_ids]
 
         self._build_index(analyzer_output)
+
+    @property
+    def last_read_refusal(self) -> Optional[str]:
+        """#731: the reason THIS thread's last read_file_section refused a path."""
+        return getattr(self._read_refusal, "reason", None)
+
+    @last_read_refusal.setter
+    def last_read_refusal(self, reason: Optional[str]) -> None:
+        self._read_refusal.reason = reason
 
     def _build_index(self, analyzer_output: dict):
         """Build the searchable index from analyzer output."""
@@ -216,18 +242,39 @@ class RepositoryIndex:
 
         return results
 
-    def read_file_section(self, file_path: str, start_line: int, end_line: int) -> Optional[str]:
+    def read_file_section(self, file_path: str, start_line: int, end_line: int,
+                         *, max_chars: Optional[int] = None) -> Optional[str]:
         """
-        Read a section of a file.
+        Read a section of a file: bounded, regular files only.
 
         Args:
             file_path: Path to file (relative to repo root)
             start_line: Start line (1-indexed)
             end_line: End line (1-indexed, inclusive)
+            max_chars: The section ceiling of the agent tool's path
+                (``MAX_SECTION_CHARS``): the text stops at the ceiling with a
+                truncation marker. ``None`` (the default — the autopatcher's
+                exact-source readers) reads the whole requested section.
+
+        ``end_line`` is inclusive and 1-indexed; an ``end_line`` of 0 or less
+        reads nothing (the base's accidental negative-slice tail is gone).
 
         Returns:
-            File content or None if file not found
+            File content or None if the file could not be read; a non-regular
+            file (a FIFO, a device, a directory) is refused through an
+            ``fstat`` on the non-blockingly opened descriptor BEFORE any read
+            — a FIFO would block the enhance step indefinitely — and the
+            reason is kept in ``last_read_refusal``.
+
+        #731: the whole file's line list used to be materialized before
+        the slice — a 2-line request against a 10 MB file allocated the
+        file's whole line list — and a FIFO inside the scanned tree blocked
+        the call on ``open()``. The lines are now streamed up to the requested
+        end (memory proportional to the section, never the file), with a
+        regular-file check (``fstat``) on the non-blockingly opened
+        descriptor before any read.
         """
+        self.last_read_refusal = None
         if not self.repo_path:
             return None
 
@@ -239,20 +286,86 @@ class RepositoryIndex:
         full_path = (self.repo_path / file_path).resolve()
         if not full_path.is_relative_to(repo_root):
             return None
-        if not full_path.exists():
-            return None
+        # C731-01: the line arithmetic runs BEFORE any descriptor is
+        # acquired — a raise here must not leave an open fd behind
+        start_idx = max(0, start_line - 1)
 
+        # r2-F1: the open is NON-BLOCKING and the regular-file check is an
+        # fstat on the OPEN descriptor — a FIFO swapped in after any path
+        # check would still block a plain open(); O_NONBLOCK returns at once
+        # and fstat sees the file that was actually opened. Windows has no
+        # O_NONBLOCK (and no FIFOs): the flag is absent there.
         try:
-            with open(full_path, 'r', encoding='utf-8') as f:
-                lines = f.readlines()
-
-            # Convert to 0-indexed
-            start_idx = max(0, start_line - 1)
-            end_idx = min(len(lines), end_line)
-
-            return ''.join(lines[start_idx:end_idx])
-        except Exception:
+            fd = os.open(full_path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        except OSError:
             return None
+        try:
+            info = os.fstat(fd)
+        except OSError:
+            os.close(fd)
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            os.close(fd)
+            self.last_read_refusal = (
+                f"{full_path.name} is not a regular file (mode {info.st_mode:o}); "
+                "a FIFO or device would block the enhance step indefinitely")
+            return None
+
+        parts: list[str] = []
+        used = 0
+        truncated = False
+        try:
+            # C731-D02: ONE owner of the raw descriptor — this finally. The
+            # text wrapper is built with closefd=False so neither its exit
+            # nor CPython's partial-construction cleanup ever closes the fd
+            # behind this owner's back (a constructor failure may already
+            # have closed a half-built layer under closefd=True)
+            with open(fd, "r", encoding="utf-8", closefd=False) as f:
+                line_no = 0
+                while line_no < end_line:
+                    if max_chars is None:
+                        line = f.readline()
+                    else:
+                        line = f.readline(max_chars + 1)
+                        if len(line) == max_chars + 1 and not line.endswith("\n"):
+                            # a line longer than the ceiling: before the start
+                            # it is skipped in bounded chunks (the numbering
+                            # must not shift); inside the section it ends the
+                            # read at the ceiling
+                            if line_no < start_idx:
+                                while True:
+                                    rest = f.readline(max_chars + 1)
+                                    if not rest or rest.endswith("\n"):
+                                        break
+                                line_no += 1
+                                continue
+                            # r1-F1: cut to the REMAINING budget, not
+                            # the whole ceiling (a short line read before it
+                            # already spent part of the ceiling)
+                            line = line[:max(0, max_chars - used)]
+                            truncated = True
+                    if not line:
+                        break
+                    line_no += 1
+                    if line_no <= start_idx:
+                        continue
+                    if max_chars is not None and not truncated:
+                        if used + len(line) > max_chars:
+                            line = line[:max(0, max_chars - used)]
+                            truncated = True
+                    parts.append(line)
+                    used += len(line)
+                    if truncated:
+                        break
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+        finally:
+            os.close(fd)
+
+        text = "".join(parts)
+        if truncated:
+            text += f"\n... [section truncated at {max_chars} chars (#731)]\n"
+        return text
 
     def resolve_dependencies(self, dep_names: list[str]) -> list[dict]:
         """
