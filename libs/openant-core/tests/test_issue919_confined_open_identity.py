@@ -48,6 +48,7 @@ def _swap_dir_for_symlink_after_check(tmp_path, monkeypatch, module):
     return outside
 
 
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="the no-follow walk cannot run on this platform (Windows)")
 def test_a_directory_swapped_for_a_symlink_after_the_check_is_refused(tmp_path, monkeypatch):
     index = _index(tmp_path)
     _swap_dir_for_symlink_after_check(tmp_path, monkeypatch, ri)
@@ -63,6 +64,7 @@ def test_an_ordinary_nested_file_still_reads(tmp_path):
     assert index.last_read_refusal is None
 
 
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="O_NOFOLLOW is absent on this platform (Windows): the leaf check stays the lstat shape")
 def test_read_repo_file_judges_the_descriptor_it_opens(tmp_path, monkeypatch):
     """A leaf swapped for a symlink between the check and the open is refused
     instead of read through the link."""

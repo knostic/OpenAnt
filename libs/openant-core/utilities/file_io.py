@@ -258,7 +258,30 @@ def descriptor_matches_confined_path(fd: int, path, root):
 def _open_regular_no_follow(path: PathLike, name: str, max_bytes: int, oversize: str) -> int:
     """#919 for read_repo_file: open FIRST, without following a symlink at the leaf
     and without blocking on a special file, then judge the OPEN descriptor - an
-    ``lstat`` followed by ``open()`` checked one file and could read another."""
+    ``lstat`` followed by ``open()`` checked one file and could read another.
+
+    On a platform without ``O_NOFOLLOW`` (Windows) the open cannot refuse a
+    symlink at the leaf, so the check-then-open shape stays: an ``lstat`` refuses
+    a symlink, a non-regular file and an oversize file before the open, exactly
+    as before #919 (the descriptor is still judged after it)."""
+    if not hasattr(os, "O_NOFOLLOW"):
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            raise
+        if stat.S_ISLNK(info.st_mode):
+            raise UnsafeRepoFile(
+                f"{name} is a symlink; refusing to follow it out of the scanned repository"
+            )
+        if not stat.S_ISREG(info.st_mode):
+            raise UnsafeRepoFile(
+                f"{name} is not a regular file (mode {info.st_mode:o}); a FIFO or device "
+                "would block the scan indefinitely"
+            )
+        if info.st_size > max_bytes and oversize != "truncate":
+            raise UnsafeRepoFile(
+                f"{name} is too large ({info.st_size} bytes > {max_bytes}); refusing to read"
+            )
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
