@@ -187,28 +187,102 @@ def read_repo_file(path: PathLike, max_bytes: int = 1024 * 1024,
             a silent skip would let a repository hide a file from analysis just by
             making it weird.
     """
+    # #919: the file is judged on the descriptor that is actually opened, never
+    # on an lstat of the path that a later open() could resolve differently
+    name = os.path.basename(os.fspath(path))
     try:
-        info = os.lstat(path)
+        fd = _open_regular_no_follow(path, name, max_bytes, oversize)
     except FileNotFoundError:
         return None
+    try:
+        # one owner of the descriptor: the text wrapper never closes it
+        with open(fd, "r", encoding="utf-8", closefd=False) as handle:
+            return handle.read(max_bytes + 1)[:max_bytes]
+    finally:
+        os.close(fd)
 
-    name = os.path.basename(os.fspath(path))
-    if stat.S_ISLNK(info.st_mode):
-        raise UnsafeRepoFile(
-            f"{name} is a symlink; refusing to follow it out of the scanned repository"
-        )
-    if not stat.S_ISREG(info.st_mode):
-        raise UnsafeRepoFile(
-            f"{name} is not a regular file (mode {info.st_mode:o}); a FIFO or device "
-            "would block the scan indefinitely"
-        )
-    if info.st_size > max_bytes and oversize != "truncate":
-        raise UnsafeRepoFile(
-            f"{name} is too large ({info.st_size} bytes > {max_bytes}); refusing to read"
-        )
 
-    with open_utf8(path) as handle:
-        return handle.read(max_bytes + 1)[:max_bytes]
+def descriptor_matches_confined_path(fd: int, path, root):
+    """#919: verify that the OPEN descriptor ``fd`` is the file at ``path`` under
+    ``root``, reached without following a symlink.
+
+    A containment check runs over a resolved path and ``open()`` then walks every
+    component of that path again: a directory component replaced by a symlink
+    after the check is followed at the open, and ``resolve()`` cannot see a link
+    that did not exist when it ran. This walks from ``root`` to ``path``'s parent
+    opening each component with ``O_DIRECTORY | O_NOFOLLOW`` (a symlink component
+    fails), opens the final component with ``O_NOFOLLOW``, and compares the
+    descriptor identities: the same inode means the file opened IS the confined
+    file, reached through real directories.
+
+    Returns None when the descriptors match (or on a platform without ``dir_fd``
+    and ``O_NOFOLLOW`` - Windows - where the walk cannot run), else the reason.
+    The caller owns ``fd`` either way.
+    """
+    if not hasattr(os, "O_NOFOLLOW"):
+        return None  # Windows: no O_NOFOLLOW and no dir_fd - the walk cannot run
+    rel = os.path.relpath(os.fspath(path), os.fspath(root))
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return "the path is not under the repository root"
+    parts = rel.split(os.sep)
+    try:
+        cur = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        return f"could not open the repository root for verification ({exc})"
+    try:
+        for part in parts[:-1]:
+            try:
+                nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
+            except OSError:
+                return f"a directory component ({part}) is not a directory or is a symlink"
+            except (NotImplementedError, TypeError):
+                return None  # this platform's os.open takes no dir_fd
+            os.close(cur)
+            cur = nxt
+        try:
+            opened = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=cur)
+        except OSError:
+            return f"{parts[-1]} is a symlink, or could not be opened without following one"
+    finally:
+        os.close(cur)
+    try:
+        wanted, got = os.fstat(opened), os.fstat(fd)
+    finally:
+        os.close(opened)
+    if (wanted.st_dev, wanted.st_ino) != (got.st_dev, got.st_ino):
+        return ("the opened file is not the file at the confined path "
+                "(a directory component was replaced by a symlink?)")
+    return None
+
+
+def _open_regular_no_follow(path: PathLike, name: str, max_bytes: int, oversize: str) -> int:
+    """#919 for read_repo_file: open FIRST, without following a symlink at the leaf
+    and without blocking on a special file, then judge the OPEN descriptor - an
+    ``lstat`` followed by ``open()`` checked one file and could read another."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        if isinstance(exc, PermissionError):
+            raise
+        # ELOOP (a symlink at the leaf) and the other refusals land here
+        raise UnsafeRepoFile(f"{name} is a symlink; refusing to follow it out of the scanned repository") from exc
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise UnsafeRepoFile(
+                f"{name} is not a regular file (mode {info.st_mode:o}); a FIFO or device "
+                "would block the scan indefinitely"
+            )
+        if info.st_size > max_bytes and oversize != "truncate":
+            raise UnsafeRepoFile(
+                f"{name} is too large ({info.st_size} bytes > {max_bytes}); refusing to read"
+            )
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def open_utf8(path: PathLike, mode: str = "r", **kwargs):
