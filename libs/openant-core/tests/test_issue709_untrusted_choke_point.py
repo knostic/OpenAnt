@@ -318,6 +318,10 @@ def test_the_census_no_raw_content_interpolation_remains():
         # built a forged prompt line that no test caught; and the dynamic-test
         # generator's staged basename (an executed-output prompt) was raw
         "route", "handler", "source_basename",
+        # #923 F1: the generator's model-supplied cwe_id (stored verbatim by
+        # the reporter) was the one inline label left raw in the same
+        # executed-output prompt
+        "cwe_id",
     }
     # the pinned machinery itself is load-bearing: the census pin is a
     # claim about prompts._fence's Untrusted + the three unwrap points —

@@ -189,7 +189,10 @@ def _build_finding_prompt(finding: dict, repo_info: dict) -> str:
         "FINDING:",
         f"  ID: {collapse_inline(Untrusted(finding.get('id', 'unknown')))}",
         f"  Name: {collapse_inline(Untrusted(finding.get('name', 'unknown')))}",
-        f"  CWE: {finding.get('cwe_id', 0)} - {collapse_inline(Untrusted(finding.get('cwe_name', 'Unknown')))}",
+        # #923 F1: cwe_id is prior-stage LLM output stored VERBATIM by the
+        # reporter (a str / float / int are all real shapes) — collapsed like
+        # its sibling labels; a clean value renders unchanged
+        f"  CWE: {collapse_inline(Untrusted(finding.get('cwe_id', 0)))} - {collapse_inline(Untrusted(finding.get('cwe_name', 'Unknown')))}",
         f"  Location: {json.dumps(loc, indent=4)}",
         f"  Stage 1 Verdict: {collapse_inline(Untrusted(finding.get('stage1_verdict', 'unknown')))}",
         f"  Stage 2 Verdict: {collapse_inline(Untrusted(finding.get('stage2_verdict', 'unknown')))}",
