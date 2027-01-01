@@ -88,3 +88,44 @@ def test_the_verifiers_pattern_key_for_a_route_id_is_unchanged():
     the key is the same string."""
     assert _pattern_key_for_route_key(A) == A
     assert _pattern_key_for_route_key("pkg/logger/console.go:errorMsg.json") == "pkg/logger/console.go:*Msg.json"
+
+
+# The path-less shapes the real parser emits (parsers/javascript/test_pipeline.py on
+# a three-file fixture): ``app.use(fn)`` has no path, so the producer writes the
+# path as "" (typescript_analyzer.js: ``pathLabel = httpPath !== null ? httpPath : ""``);
+# a literal ``router.get('', fn)`` or ``router.get(' ', fn)`` reaches the same shape
+# on any verb.
+ERR = "mw/err.js:express(USE::3:0)"          # app.use((err, req, res, next) => res.status(500).send(err.stack))
+LOG = "mw/log.js:express(USE::3:0)"          # app.use((req, res, next) => next())
+GUARD = "auth/guard.js:express(USE::12:0)"   # app.use(function (req, res, next) { ... })
+LOG_API = "mw/log.js:express(USE:/api:4:0)"  # app.use('/api', (req, res, next) => next())
+EMPTY_GET = "srv/empty.js:express(GET::3:0)"  # router.get('', fn)
+BLANK_GET = "srv/empty.js:express(GET: :4:0)"  # router.get(' ', fn)
+
+
+def test_a_blank_path_route_id_keeps_its_full_id_and_forms_no_group():
+    """A route id whose path is empty or whitespace has no route identity
+    (``express(USE:)`` named neither a file, a line, an index nor a path), so
+    the key is the full unit id, on any verb; a path-bearing ``use`` in the same
+    file still groups on its method and path."""
+    for route_key in (ERR, LOG, GUARD, EMPTY_GET, BLANK_GET):
+        assert s1._extract_function_signature_pattern(route_key) == route_key, route_key
+    assert s1._extract_function_signature_pattern(LOG_API) == "express(USE:/api)"
+
+
+def test_path_less_middleware_in_three_files_is_not_one_group():
+    """Executed through the check: an error handler that leaks a stack
+    (VULNERABLE) and two pass-through middleware (SAFE) in three files disagree
+    but share nothing, so no group reaches the model and the SAFE rows never
+    face a no-evidence rewrite."""
+    _, seen = _run([_res(ERR, "VULNERABLE"), _res(LOG, "SAFE"), _res(GUARD, "SAFE")])
+    assert seen == [], seen
+
+
+def test_two_path_less_registrations_in_one_file_are_not_one_group():
+    """The one-file control: two path-less ``use`` callbacks on different lines
+    of one file are two units with no shared route, not a group."""
+    first = "srv/app.js:express(USE::3:0)"
+    second = "srv/app.js:express(USE::9:0)"
+    _, seen = _run([_res(first, "VULNERABLE"), _res(second, "SAFE")])
+    assert seen == [], seen

@@ -148,6 +148,13 @@ def _extract_function_signature_pattern(route_key: str) -> str:
     file_part, func_part = split_unit_id(route_key)
     route = _SYNTHESIZED_ROUTE_ID_RE.match(func_part)
     if route:
+        # a path-less registration (``app.use(fn)``: the producer writes the path
+        # as "", and a literal ``get('', fn)`` reaches the same shape on any verb)
+        # has no route identity to group on - ``express(USE:)`` would name
+        # neither a file, a line, an index nor a path and collapse every such
+        # middleware in the repository into one group - so it keeps its full id
+        if not route.group("path").strip():
+            return route_key
         # group a route on its method and path alone - the start line and the
         # callback index are positional, and the file is dropped so the helper's
         # cross-file intent (the same route handled in two places) holds
