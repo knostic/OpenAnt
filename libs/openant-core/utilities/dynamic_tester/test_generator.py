@@ -158,11 +158,19 @@ def _build_finding_prompt(finding: dict, repo_info: dict) -> str:
     finding_file = _ff if isinstance(_ff, str) else ""  # location.file may be non-str (JSON)
     language = language_for_path(finding_file) or repo_info.get("language") or "unknown"
 
+    from prompts._fence import Untrusted, collapse_inline
+
     # Derive the staged source filename so the LLM can reference it in COPY.
+    # #923: the basename is scanned-repo text (the finding's location.file) and
+    # this prompt's output is EXECUTED — a newline in a filename forged an
+    # instruction line here; collapsed like every other label (the same
+    # treatment regenerate_test gives test_filename).
     source_basename = ""
+    source_basename_label = ""
     loc = finding.get("location")
     if isinstance(loc, dict) and isinstance(loc.get("file"), str) and loc["file"]:
         source_basename = os.path.basename(loc["file"])
+        source_basename_label = collapse_inline(Untrusted(source_basename))
 
     # Inline label fields are model-produced free text (name, cwe_name, the two
     # verdicts) or repo-derived (name/type). Interpolated raw on their own line, a
@@ -170,7 +178,6 @@ def _build_finding_prompt(finding: dict, repo_info: dict) -> str:
     # output is EXECUTED (docker build/run), so injection here is the worst case.
     # Collapse control chars so each stays one inert line. (Multi-line body fields —
     # vulnerable_code/description/impact/steps — are length-adaptively FENCED below.)
-    from prompts._fence import Untrusted, collapse_inline
 
     parts = [
         f"Generate a dynamic exploit test for the following vulnerability.",
@@ -182,17 +189,20 @@ def _build_finding_prompt(finding: dict, repo_info: dict) -> str:
         "FINDING:",
         f"  ID: {collapse_inline(Untrusted(finding.get('id', 'unknown')))}",
         f"  Name: {collapse_inline(Untrusted(finding.get('name', 'unknown')))}",
-        f"  CWE: {finding.get('cwe_id', 0)} - {collapse_inline(Untrusted(finding.get('cwe_name', 'Unknown')))}",
+        # #923 F1: cwe_id is prior-stage LLM output stored VERBATIM by the
+        # reporter (a str / float / int are all real shapes) — collapsed like
+        # its sibling labels; a clean value renders unchanged
+        f"  CWE: {collapse_inline(Untrusted(finding.get('cwe_id', 0)))} - {collapse_inline(Untrusted(finding.get('cwe_name', 'Unknown')))}",
         f"  Location: {json.dumps(loc, indent=4)}",
         f"  Stage 1 Verdict: {collapse_inline(Untrusted(finding.get('stage1_verdict', 'unknown')))}",
         f"  Stage 2 Verdict: {collapse_inline(Untrusted(finding.get('stage2_verdict', 'unknown')))}",
     ]
 
-    if source_basename:
+    if source_basename_label:
         parts.extend([
             "",
-            f"  Source file (pre-staged in Docker build context): {source_basename}",
-            f"  Your Dockerfile MUST use `COPY {source_basename} .` — the file is already there.",
+            f"  Source file (pre-staged in Docker build context): {source_basename_label}",
+            f"  Your Dockerfile MUST use `COPY {source_basename_label} .` — the file is already there.",
         ])
 
     # #521: the declared-runtime lines — mechanically derived from the target's
