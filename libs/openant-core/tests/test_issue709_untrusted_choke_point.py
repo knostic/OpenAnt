@@ -313,6 +313,11 @@ def test_the_census_no_raw_content_interpolation_remains():
         "code", "primary_code", "context_code", "code_snippet", "reasoning",
         "raw_response", "files_content", "function_code", "code_preview",
         "body", "entry_points", "_av", "_an", "content",
+        # #923: the context reviewer's label conversions (route_label /
+        # handler_label) were unpinned — a one-line revert to the raw name
+        # built a forged prompt line that no test caught; and the dynamic-test
+        # generator's staged basename (an executed-output prompt) was raw
+        "route", "handler", "source_basename",
     }
     # the pinned machinery itself is load-bearing: the census pin is a
     # claim about prompts._fence's Untrusted + the three unwrap points —
