@@ -134,10 +134,10 @@ def test_the_assembly_failure_preserves_the_classification():
 def test_a_validator_regression_still_preserves_the_classification():
     """DEFENSE-IN-DEPTH, driven: monkeypatch _finish to accept the
     historical bare-string payload (the validator regressed) and drive
-    the REAL enhance_unit_with_agent — the assembly wrap still catches
-    at the historical site (func_info.get on a str) and the completed
-    classification survives (the handler never fires: the wrap does not
-    re-raise)."""
+    the REAL enhance_unit_with_agent — the budgeted assembly (#730) skips
+    the non-object entry (the historical site, func_info.get on a str, is
+    no longer reached) and the completed classification survives with the
+    unit's code untouched."""
     from utilities.agentic_enhancer.tools import ToolExecutor
     from tests.test_agent_degenerate_exit import _FakeAdapter, _FakeBinding
     from tests.test_agent_degenerate_exit import _FakeTracker, _StubIndex
@@ -171,9 +171,13 @@ def test_a_validator_regression_still_preserves_the_classification():
     finally:
         ToolExecutor._finish = orig
     ctx = unit["agent_context"]
-    # the completed, paid classification SURVIVES the assembly raise
+    # the completed, paid classification SURVIVES the malformed entry
     assert ctx["security_classification"] == "neutral"
-    assert ctx["assembly_error"]["exception_class"] == "AttributeError"
+    # #730: the budgeted assembly skips a non-object entry instead of raising
+    # at the historical site (func_info.get on a str) — the classification
+    # survives with NO assembly error, and the unit's code is untouched
+    assert "assembly_error" not in ctx, ctx.get("assembly_error")
+    assert unit["code"]["primary_code"] == "def f(): pass"
 
 
 # ---------------------------------------------------------------------------

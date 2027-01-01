@@ -452,9 +452,15 @@ def _response_to_unified(
     # BEFORE the empty-content guard (a refusal may or may not carry
     # text). Anthropic reports this as ``stop_reason == "refusal"``.
     if raw_stop == _ANTHROPIC_REFUSAL_STOP_REASON:
+        # #728: the refusal carries the response's usage — a refusal is a
+        # PARSED response the provider billed; before this the raise
+        # zero-defaulted the spend although usage was read above
         raise LLMRefusalError(
             f"{adapter} refused the request (stop_reason='refusal'); the "
-            "model declined to answer for safety or policy reasons"
+            "model declined to answer for safety or policy reasons",
+            input_tokens=getattr(usage, "input_tokens", 0) if usage else 0,
+            output_tokens=getattr(usage, "output_tokens", 0) if usage else 0,
+            usage_details=_extract_usage_details(usage),
         )
 
     # R4-1: an empty completion — no TextBlock AND no ToolUseBlock —

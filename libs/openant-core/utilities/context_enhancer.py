@@ -1954,8 +1954,26 @@ class ContextEnhancer:
             # functions_added claims delivery that failed.
             _assembly_failed = bool(agent_ctx.get("assembly_error"))
             if agent_ctx.get("include_functions") and not _assembly_failed:
-                stats["units_with_context"] += 1
-                stats["functions_added"] += len(agent_ctx["include_functions"])
+                # #730 (r2-F3): count what the consumer DELIVERED — the parts
+                # the budget kept and the dedup did not skip — not the ids the
+                # agent requested (the finish list's and the best-effort set's)
+                # C730-04 (same guard as the stamp in agent.py, and as
+                # analysis_core's own `isinstance(code_field, dict)` read): a
+                # corrupt checkpoint row whose `code` or `primary_origin` is
+                # not a dict must not raise here — this runs over EVERY
+                # restored row at the end of enhance_dataset_agentic, so one
+                # malformed row re-raised on every resume. A non-dict shape
+                # carries no stamp, so it takes the request-count fallback.
+                _code = unit.get("code")
+                _origin = _code.get("primary_origin") if isinstance(_code, dict) else None
+                _delivered = _origin.get("functions_inlined") if isinstance(_origin, dict) else None
+                _count = (_delivered if isinstance(_delivered, int)
+                           else len(agent_ctx["include_functions"]))
+                # a unit whose every read was already present received no new
+                # context (r3-F1): the delivered count, not the request, says so
+                if _count > 0:
+                    stats["units_with_context"] += 1
+                stats["functions_added"] += _count
             classification = agent_ctx.get("security_classification", "neutral")
             if classification == "security_control":
                 stats["security_controls_found"] += 1

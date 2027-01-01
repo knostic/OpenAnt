@@ -184,7 +184,10 @@ def test_every_production_call_site_passes_pricing():
                 checked += 1
     # 19th site: utilities/autopatcher/llm_client.py (Auto Patcher call_llm),
     # threaded via the adapter's own pricing like every other site.
-    assert checked == 19, f"the census changed: {checked} sites (was 19)"
+    # #728 added the twentieth and twenty-first sites: the disclosure loop's
+    # failure arm and its finally's harvest of completed-but-unconsumed
+    # futures price a billed failure's carried usage through _extract_usage.
+    assert checked == 21, f"the census changed: {checked} sites (was 21)"
     assert not offenders, f"unthreaded production callers: {offenders}"
 
 
