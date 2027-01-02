@@ -40,6 +40,7 @@ from utilities.llm.adapter import LLMAuthError
 try:
     from context.application_context import (
         generate_application_context,
+        ignored_override_files,
         save_context,
     )
     HAS_APP_CONTEXT = True
@@ -634,11 +635,6 @@ def scan_repository(
                     # to disclose a repo-controlled security model in a way
                     # a hostile file cannot steer. Carry the exclusion
                     # volume + warnings onto the result (the R5 pattern).
-                    # #956: an override file found and rejected is a record on
-                    # the result (and the step report) - the generated context
-                    # carries the note the stderr warning could not keep
-                    result.ignored_override_files = list(
-                        getattr(context, "ignored_override_files", []) or [])
                     if getattr(context, "source", "") == "manual":
                         result.context_source = "repo_manual"
                         result.manual_exclusions = len(
@@ -657,6 +653,7 @@ def scan_repository(
                     ctx.summary = {
                         "application_type": context.application_type,
                         "context_source": result.context_source,
+                        **_ignored_override_note(),
                     }
                     ctx.outputs = {"app_context_path": app_context_path}
                     print(f"  App type: {context.application_type}", file=sys.stderr)
@@ -693,7 +690,22 @@ def scan_repository(
                     # model) is absent from result.skipped_steps / scan.report.json
                     # / pipeline_output.json and the summary claims "No steps were
                     # skipped" (only the per-step report + stderr carried it).
-                    _record_step_failure(ctx, result, "app-context", e)
+                    # #956: the rejected-override note rides beside the failure -
+                    # this is the arm whose remedy text tells the operator to
+                    # write the OPENANT.md that is already sitting, rejected, in
+                    # the repo; the step report must say so.
+                    _record_step_failure(ctx, result, "app-context", e,
+                                         **_ignored_override_note())
+                finally:
+                    # #956: an override file found and rejected is a record on
+                    # the result on BOTH arms. The LOADER owns the record (it
+                    # runs first and clears on entry); reading it off the
+                    # generated context lost the note whenever generation
+                    # raised after the rejection (unsupported type, no sources,
+                    # a provider error) - the path the remedy text steers
+                    # operators onto.
+                    result.ignored_override_files = _ignored_override_note().get(
+                        "ignored_override_files", [])
 
         collected_step_reports.append(_load_step_report(output_dir, "app-context"))
     elif generate_context:
@@ -1885,6 +1897,21 @@ def _vulnerable_counts(pipeline_output_path: str) -> dict | None:
     if not all(isinstance(v, int) and not isinstance(v, bool) for v in triple.values()):
         return None
     return triple
+
+
+def _ignored_override_note() -> dict:
+    """#956: the loader's record of the override file(s) it found and REJECTED on
+    the last ``check_manual_override`` call, shaped for a present-only merge into a
+    step summary / the result - ``{}`` when nothing was rejected, so a run with
+    nothing to report does not grow the key. Read from the loader (the owner of
+    the record) and not from the generated context, which does not exist on the
+    failure arm and, on the manual arm, has the key dropped as operator data
+    (a rejected OPENANT.md beside a loading OPENANT.json is still a rejection).
+    """
+    if not HAS_APP_CONTEXT:
+        return {}
+    noted = list(ignored_override_files() or [])
+    return {"ignored_override_files": noted} if noted else {}
 
 
 def _record_step_failure(ctx, result: ScanResult, step: str, exc: BaseException,
