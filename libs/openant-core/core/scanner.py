@@ -41,6 +41,7 @@ try:
     from context.application_context import (
         generate_application_context,
         ignored_override_files,
+        reset_ignored_override_files,
         save_context,
     )
     HAS_APP_CONTEXT = True
@@ -620,6 +621,13 @@ def scan_repository(
                 )
             else:
                 try:
+                    # #956: the note read below (both arms + finally) must be
+                    # THIS attempt's loader outcome. The loader's record is
+                    # process state it clears only when it runs; an attempt that
+                    # never reaches it (a stubbed generator; a second scan in
+                    # one process) would otherwise inherit an earlier scan's
+                    # rejection as a false note on a repo with no override.
+                    reset_ignored_override_files()
                     context = generate_application_context(
                         Path(repo_path), registry.get("app_context")
                     )

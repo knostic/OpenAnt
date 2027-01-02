@@ -679,6 +679,16 @@ def ignored_override_files() -> list:
     return list(_IGNORED_OVERRIDE_FILES)
 
 
+def reset_ignored_override_files() -> None:
+    """#956: empty the record so a read after the next attempt reflects THAT
+    attempt alone. The record is process state that only the loader clears (on
+    entry); a caller whose attempt may not reach the loader - the scanner, whose
+    generator is stubbed in tests and may one day run twice in a process - calls
+    this before the attempt, rather than inheriting whatever the last loader run
+    in this process left behind."""
+    _IGNORED_OVERRIDE_FILES.clear()
+
+
 def check_manual_override(repo_path: Path) -> ApplicationContext | None:
     """Check for manual override file in the repository.
 
