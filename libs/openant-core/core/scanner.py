@@ -1950,7 +1950,9 @@ _DISCOVERY_COUNT_KEYS = ("directories_excluded",)
 # shebang_files_detected is PYTHON-ONLY — deliberately NOT in the universal
 # set, or every other language reads permanently "missing" (noise that
 # dilutes the real gaps); it forwards when present (the read is field-wise).
-_DISCOVERY_OPTIONAL_KEYS = ("shebang_files_detected",)
+# #955: the Swift scanner's manifests_skipped (#734) is forwarded field-wise like
+# the shebang count - optional because only the Swift scanner instruments it
+_DISCOVERY_OPTIONAL_KEYS = ("shebang_files_detected", "manifests_skipped")
 _DISCOVERY_MAP_KEYS = ("excluded_dir_names", "excluded_dir_examples")
 _DISCOVERY_OVERFLOW_KEY = "excluded_dir_names_overflow"
 _DISCOVERY_ALL_FIELDS = (*_DISCOVERY_COUNT_KEYS, *_DISCOVERY_MAP_KEYS,
