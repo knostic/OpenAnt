@@ -117,7 +117,7 @@ def test_the_end_to_end_stage2_gets_each_files_own_code(tmp_path, monkeypatch):
     # stub ONLY the model call — the route-identity computation flows
     # through the real analyze_unit
     monkeypatch.setattr(analysis_core, "simple_text",
-                        lambda binding, prompt, system=None, max_tokens=None:
+                        lambda binding, prompt, system=None, max_tokens=None, cache_system_prefix=False:
                         '{"finding": "sql_injection", "verdict": "VULNERABLE"}')
     from utilities.llm import PhaseBinding
 
@@ -153,7 +153,7 @@ def test_the_prompt_context_line_carries_the_display_form(monkeypatch):
     from core import analysis_core
     captured = {}
 
-    def fake_simple_text(binding, prompt, system=None, max_tokens=None):
+    def fake_simple_text(binding, prompt, system=None, max_tokens=None, cache_system_prefix=False):
         captured["prompt"] = prompt
         return '{"finding": "safe", "verdict": "SAFE"}'
 
@@ -190,7 +190,7 @@ def test_the_context_reviewer_receives_the_display_form(monkeypatch):
 
     reviewer = _Reviewer()
     monkeypatch.setattr(analysis_core, "simple_text",
-                        lambda binding, prompt, system=None, max_tokens=None:
+                        lambda binding, prompt, system=None, max_tokens=None, cache_system_prefix=False:
                         '{"finding": "safe", "verdict": "SAFE"}')
     from utilities.llm import PhaseBinding
 
@@ -620,7 +620,7 @@ def test_the_real_challenger_methods_build_the_display_form_prompt(monkeypatch):
 
     prompts = []
     monkeypatch.setattr(gtc, "simple_text",
-                        lambda binding, prompt, system=None, max_tokens=None:
+                        lambda binding, prompt, system=None, max_tokens=None, cache_system_prefix=False:
                         prompts.append(prompt) or '{"verdict": "MODEL_CORRECT", "reasoning": "x"}')
     from utilities.llm import PhaseBinding
 
