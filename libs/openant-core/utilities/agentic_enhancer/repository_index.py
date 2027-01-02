@@ -21,7 +21,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from utilities.file_io import read_json
+from utilities.file_io import read_json, descriptor_matches_confined_path
 
 
 # #731: the agent tool's section ceiling — the lines read for one
@@ -67,6 +67,16 @@ class RepositoryIndex:
     @last_read_refusal.setter
     def last_read_refusal(self, reason: Optional[str]) -> None:
         self._read_refusal.reason = reason
+
+    @property
+    def last_read_status(self) -> str:
+        """#920: the status of THIS thread's last read_file_section (per thread
+        like the reason - the enhance loop shares one index across its pool)."""
+        return getattr(self._read_refusal, "status", "no_repo")
+
+    @last_read_status.setter
+    def last_read_status(self, status: str) -> None:
+        self._read_refusal.status = status
 
     def _build_index(self, analyzer_output: dict):
         """Build the searchable index from analyzer output."""
@@ -247,6 +257,38 @@ class RepositoryIndex:
         """
         Read a section of a file: bounded, regular files only.
 
+        The compat shape: ``None`` for every failure, as the autopatcher's
+        exact-source readers have always consumed it. #920: the reason is
+        inspectable afterwards - ``last_read_status`` (``missing`` strictly
+        means not found; ``outside_repo``, ``refused`` and ``unreadable`` mean
+        the file exists but was not read) and ``last_read_refusal`` (the
+        sentence; ``None`` only for ``missing``). ``read_file_section_status``
+        returns the three together.
+        """
+        content, _status, _reason = self.read_file_section_status(
+            file_path, start_line, end_line, max_chars=max_chars)
+        return content
+
+    def read_file_section_status(self, file_path: str, start_line: int, end_line: int,
+                                *, max_chars: Optional[int] = None
+                                ) -> tuple[Optional[str], str, Optional[str]]:
+        """
+        #920: ``read_file_section`` as ``(content, status, reason)``.
+
+        status is ``ok`` when content is not None; otherwise one of
+        ``no_repo`` (no repository path was set), ``outside_repo`` (the resolved
+        path is not under the root), ``missing`` (the one legitimate "not found":
+        reason is None), ``refused`` (a non-regular file, or - #919 - the opened
+        file is not the confined one) and ``unreadable`` (the file exists but
+        could not be read: permission, a decode error, an I/O error).
+        """
+        return self._read_section(file_path, start_line, end_line, max_chars)
+
+    def _read_section(self, file_path: str, start_line: int, end_line: int,
+                      max_chars: Optional[int]) -> tuple[Optional[str], str, Optional[str]]:
+        """
+        Read a section of a file: bounded, regular files only.
+
         Args:
             file_path: Path to file (relative to repo root)
             start_line: Start line (1-indexed)
@@ -260,11 +302,14 @@ class RepositoryIndex:
         reads nothing (the base's accidental negative-slice tail is gone).
 
         Returns:
-            File content or None if the file could not be read; a non-regular
-            file (a FIFO, a device, a directory) is refused through an
-            ``fstat`` on the non-blockingly opened descriptor BEFORE any read
-            — a FIFO would block the enhance step indefinitely — and the
-            reason is kept in ``last_read_refusal``.
+            ``(content, status, reason)``: the content with ``ok``, or ``None``
+            with ``missing`` (not found), ``outside_repo``, ``no_repo``,
+            ``refused`` (a non-regular file - a FIFO, a device, a directory - is
+            refused through an ``fstat`` on the non-blockingly opened descriptor
+            BEFORE any read, a FIFO would block the enhance step indefinitely; or
+            the opened file is not the confined one, #919) or ``unreadable``.
+            ``last_read_refusal`` carries the reason sentence (``None`` only for
+            ``missing``) and ``last_read_status`` the status.
 
         #731: the whole file's line list used to be materialized before
         the slice — a 2-line request against a 10 MB file allocated the
@@ -275,8 +320,10 @@ class RepositoryIndex:
         descriptor before any read.
         """
         self.last_read_refusal = None
+        self.last_read_status = "no_repo"
         if not self.repo_path:
-            return None
+            self.last_read_refusal = "the repository path is not set"
+            return None, "no_repo", self.last_read_refusal
 
         # file_path is model-controlled (the agent's read_file_section tool
         # arg). Resolve and confine to the repo root so a ``..`` or absolute
@@ -285,7 +332,9 @@ class RepositoryIndex:
         repo_root = self.repo_path.resolve()
         full_path = (self.repo_path / file_path).resolve()
         if not full_path.is_relative_to(repo_root):
-            return None
+            self.last_read_status = "outside_repo"
+            self.last_read_refusal = f"{full_path.name}: the path resolves outside the repository root"
+            return None, "outside_repo", self.last_read_refusal
         # C731-01: the line arithmetic runs BEFORE any descriptor is
         # acquired — a raise here must not leave an open fd behind
         start_idx = max(0, start_line - 1)
@@ -297,19 +346,39 @@ class RepositoryIndex:
         # O_NONBLOCK (and no FIFOs): the flag is absent there.
         try:
             fd = os.open(full_path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-        except OSError:
-            return None
+        except FileNotFoundError:
+            # #920: the one legitimate "not found"
+            self.last_read_status = "missing"
+            return None, "missing", None
+        except OSError as exc:
+            self.last_read_status = "unreadable"
+            self.last_read_refusal = f"{full_path.name}: could not be opened ({exc})"
+            return None, "unreadable", self.last_read_refusal
         try:
             info = os.fstat(fd)
-        except OSError:
+        except OSError as exc:
             os.close(fd)
-            return None
+            self.last_read_status = "unreadable"
+            self.last_read_refusal = f"{full_path.name}: could not be inspected ({exc})"
+            return None, "unreadable", self.last_read_refusal
         if not stat.S_ISREG(info.st_mode):
             os.close(fd)
             self.last_read_refusal = (
                 f"{full_path.name} is not a regular file (mode {info.st_mode:o}); "
                 "a FIFO or device would block the enhance step indefinitely")
-            return None
+            self.last_read_status = "refused"
+            return None, "refused", self.last_read_refusal
+        # #919: verify what was OPENED, not what was checked. The confinement
+        # check above ran over the resolved path and os.open then walked every
+        # component again; a directory replaced by a symlink after the resolve
+        # is followed at the open. The no-follow walk from the repo root must
+        # reach the same inode, or the read is refused.
+        swapped = descriptor_matches_confined_path(fd, full_path, repo_root)
+        if swapped is not None:
+            os.close(fd)
+            self.last_read_refusal = f"{full_path.name}: {swapped}; refusing to read it"
+            self.last_read_status = "refused"
+            return None, "refused", self.last_read_refusal
 
         parts: list[str] = []
         used = 0
@@ -357,15 +426,18 @@ class RepositoryIndex:
                     used += len(line)
                     if truncated:
                         break
-        except (OSError, UnicodeDecodeError, ValueError):
-            return None
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            self.last_read_status = "unreadable"
+            self.last_read_refusal = f"{full_path.name}: exists but could not be read ({exc})"
+            return None, "unreadable", self.last_read_refusal
         finally:
             os.close(fd)
 
         text = "".join(parts)
         if truncated:
             text += f"\n... [section truncated at {max_chars} chars (#731)]\n"
-        return text
+        self.last_read_status = "ok"
+        return text, "ok", None
 
     def resolve_dependencies(self, dep_names: list[str]) -> list[dict]:
         """

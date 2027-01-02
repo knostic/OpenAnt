@@ -345,12 +345,19 @@ class ToolExecutor:
             file_path, start_line, end_line, max_chars=MAX_SECTION_CHARS)
 
         if content is None:
+            # #731 reported the refusal reason; #920: the status says whether the
+            # file is missing (not found) or exists but was not read
             refusal = getattr(self.index, "last_read_refusal", None)
-            return {
-                "found": False,
-                "message": (f"Refused to read '{file_path}': {refusal}" if refusal else
-                            f"Could not read '{file_path}' (file may not exist or repository path not set)")
-            }
+            status = getattr(self.index, "last_read_status", None)
+            if status == "missing":
+                message = f"Could not read '{file_path}': the file was not found in the repository"
+            elif status == "refused":
+                message = f"Refused to read '{file_path}': {refusal}"
+            elif refusal:
+                message = f"Could not read '{file_path}': {refusal} (status: {status})"
+            else:
+                message = f"Could not read '{file_path}' (file may not exist or repository path not set)"
+            return {"found": False, "status": status or "unknown", "message": message}
 
         return {
             "found": True,
