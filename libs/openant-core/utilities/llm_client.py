@@ -1032,6 +1032,12 @@ class TokenTracker:
             Dict with totals and per-call breakdown
         """
         with self._lock:
+            # #605 → #699 (PR#971 r2): the accounting-error counter is the
+            # THIRD incompleteness kind and it implies the flag — "both
+            # markers, never one without the other" (incomplete_markers'
+            # rule). Read once, before the dict, so the flag and the
+            # present-only key below derive from the same count.
+            _errs = _accounting_error_count()
             out = {
                 "total_calls": len(self.calls),
                 "total_input_tokens": self.total_input_tokens,
@@ -1043,9 +1049,12 @@ class TokenTracker:
                 "total_turns": self.total_turns,
                 # #216: the cost figure is INCOMPLETE when any dispatched
                 # model had no pricing (its tokens counted, its dollars $0)
-                # — #626: or cached usage the record could not price.
+                # — #626: or cached usage the record could not price —
+                # #699: or an accounting error (a dropped hand-off, a
+                # clamped provider count) left the figure untrustworthy.
                 "cost_incomplete": bool(self._unpriced_models
-                                        or self._unpriced_cache_models),
+                                        or self._unpriced_cache_models
+                                        or _errs),
                 "unpriced_models": sorted(self._unpriced_models),
                 "calls": list(self.calls),
             }
@@ -1061,6 +1070,10 @@ class TokenTracker:
             # clean run's totals shape is byte-identical to pre-#697).
             if self._dropped_block_kinds:
                 out["dropped_block_kinds"] = dict(self._dropped_block_kinds)
+            # #605: present-only, the same key get_totals carries (#626/T8:
+            # the reconciliation surfaces must agree).
+            if _errs:
+                out["accounting_errors"] = _errs
             return out
 
     def get_totals(self) -> dict:
@@ -1071,6 +1084,14 @@ class TokenTracker:
             Dict with totals only
         """
         with self._lock:
+            # #605 → #699 (PR#971 r2): the counter implies the flag (see
+            # get_summary). This dict was the one writer #699 left deriving
+            # ``cost_incomplete`` from the two pricing kinds alone, so it
+            # published ``accounting_errors: N`` beside ``cost_incomplete:
+            # False`` — and core.tracking.get_usage (the scan envelope, the
+            # step snapshot, run_traced's footnote → the batch CSV column,
+            # the Go cost label) copies THIS flag and cannot see the counter.
+            _errs = _accounting_error_count()
             out = {
                 "total_calls": len(self.calls),
                 "total_input_tokens": self.total_input_tokens,
@@ -1080,7 +1101,8 @@ class TokenTracker:
                 # #624: the completion count (see get_summary).
                 "total_turns": self.total_turns,
                 "cost_incomplete": bool(self._unpriced_models
-                                        or self._unpriced_cache_models),
+                                        or self._unpriced_cache_models
+                                        or _errs),
                 "unpriced_models": sorted(self._unpriced_models),
             }
             # #626: present-only — a run with no cache usage serializes
@@ -1097,7 +1119,6 @@ class TokenTracker:
                 out["dropped_block_kinds"] = dict(self._dropped_block_kinds)
             # #605: present-only — a healthy run's totals serialize
             # byte-identical to pre-#605.
-            _errs = _accounting_error_count()
             if _errs:
                 out["accounting_errors"] = _errs
             return out
