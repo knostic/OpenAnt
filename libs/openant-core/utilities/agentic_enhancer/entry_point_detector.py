@@ -399,6 +399,11 @@ def is_swift_framework_hook(func_data: Dict) -> bool:
     name = func_data.get('name') or ''
     if not isinstance(name, str) or not name:
         return False
+    # #952: the extractor reports a declared name as written - a hook name
+    # wrapped in backticks (``func `viewDidLoad```) arrives as "`viewDidLoad`"
+    # and the family rules compare the bare name; normalize here, where the
+    # rule reads it
+    name = name.strip('`')
     # (the final audit's C729-02, r6-F1's correction) the extractor emits a
     # computed-property accessor as a method row whose ``code`` is the getter
     # body — never a declaration of THIS method; a real hook row's code is its
@@ -418,8 +423,12 @@ def is_swift_framework_hook(func_data: Dict) -> bool:
     # negative on that shape only, disclosed). ``\bfunc\b`` keeps
     # ``funcscene(`` from reading as a declaration of ``scene``.
     _c = r'(?:(?:(?s:/\*(?:(?!\*/).)*\*/)|//[^\n]*+)\s*)*'
+    # #952: the declaration guard accepts the same spelling in the code - an
+    # optional backtick on each side of the name (the name alone was not
+    # enough: the guard then compared the bare name against code that still
+    # carried the backticks and rejected the method)
     if isinstance(code, str) and not re.search(
-            r'\bfunc\b\s*' + _c + re.escape(name) + r'\s*' + _c + r'[({<]', code):
+            r'\bfunc\b\s*' + _c + r'`?' + re.escape(name) + r'`?\s*' + _c + r'[({<]', code):
         return False
     # r17-F1: the view-layer lifecycle selectors, at ANY arity — ``viewDidLoad()``
     # is nullary, so the >=1-parameter accessor guard below would reject it. The
@@ -430,7 +439,7 @@ def is_swift_framework_hook(func_data: Dict) -> bool:
     if name in SWIFT_FRAMEWORK_HOOK_EXACT_NAMES or name in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES:
         signature = func_data.get('signature')
         if name in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES and isinstance(signature, (list, tuple)):
-            labels = [str(x) for x in signature]
+            labels = [str(x).strip('`') for x in signature]  # #952: the labels too
             if labels not in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES[name]:
                 return False
         for key in ('parameters', 'signature'):
@@ -457,6 +466,13 @@ def _strip_ruby_comments(code: str) -> str:
     quote state carries across lines, so an interpolation on its own line
     inside a multi-line string (``"\n#{gets}\n"``) keeps its seed (the delta
     audit's C729-D02: a per-line reset read that ``#`` as a comment).
+    #951: a backtick command (a backtick-quoted ``echo`` whose
+    interpolation reads ``#{gets}``) is a third string
+    delimiter with the same escape and close handling, so the ``#`` inside
+    it is literal and the rest of the line survives the strip. An
+    unterminated backtick (an odd backtick in a heredoc) over-seeds the
+    same way an unterminated quote does; a ``%x{}`` command literal is in
+    the percent-literal residual above.
     Residual over-strips (false negatives, rare): a ``#`` inside a regex
     literal (``/ # /``), a ``%w``/``%Q``/``%r`` literal, a ``?#`` character
     literal or a nested quote inside an interpolation is read as a comment
@@ -480,7 +496,11 @@ def _strip_ruby_comments(code: str) -> str:
                     continue
                 if ch == quote:
                     quote = None
-            elif ch in ('"', "'"):
+            elif ch in ('"', "'", "`"):
+                # #951: a backtick command is a string literal too (its ``#``
+                # interpolation is not a comment start); before this the strip
+                # cut the line at the ``#`` and a bare gets on the rest of the
+                # line was never seen
                 quote = ch
             elif ch == '#':
                 cut = i

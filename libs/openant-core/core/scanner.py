@@ -40,6 +40,8 @@ from utilities.llm.adapter import LLMAuthError
 try:
     from context.application_context import (
         generate_application_context,
+        ignored_override_files,
+        reset_ignored_override_files,
         save_context,
     )
     HAS_APP_CONTEXT = True
@@ -619,6 +621,13 @@ def scan_repository(
                 )
             else:
                 try:
+                    # #956: the note read below (both arms + finally) must be
+                    # THIS attempt's loader outcome. The loader's record is
+                    # process state it clears only when it runs; an attempt that
+                    # never reaches it (a stubbed generator; a second scan in
+                    # one process) would otherwise inherit an earlier scan's
+                    # rejection as a false note on a repo with no override.
+                    reset_ignored_override_files()
                     context = generate_application_context(
                         Path(repo_path), registry.get("app_context")
                     )
@@ -652,6 +661,7 @@ def scan_repository(
                     ctx.summary = {
                         "application_type": context.application_type,
                         "context_source": result.context_source,
+                        **_ignored_override_note(),
                     }
                     ctx.outputs = {"app_context_path": app_context_path}
                     print(f"  App type: {context.application_type}", file=sys.stderr)
@@ -688,7 +698,22 @@ def scan_repository(
                     # model) is absent from result.skipped_steps / scan.report.json
                     # / pipeline_output.json and the summary claims "No steps were
                     # skipped" (only the per-step report + stderr carried it).
-                    _record_step_failure(ctx, result, "app-context", e)
+                    # #956: the rejected-override note rides beside the failure -
+                    # this is the arm whose remedy text tells the operator to
+                    # write the OPENANT.md that is already sitting, rejected, in
+                    # the repo; the step report must say so.
+                    _record_step_failure(ctx, result, "app-context", e,
+                                         **_ignored_override_note())
+                finally:
+                    # #956: an override file found and rejected is a record on
+                    # the result on BOTH arms. The LOADER owns the record (it
+                    # runs first and clears on entry); reading it off the
+                    # generated context lost the note whenever generation
+                    # raised after the rejection (unsupported type, no sources,
+                    # a provider error) - the path the remedy text steers
+                    # operators onto.
+                    result.ignored_override_files = _ignored_override_note().get(
+                        "ignored_override_files", [])
 
         collected_step_reports.append(_load_step_report(output_dir, "app-context"))
     elif generate_context:
@@ -1614,6 +1639,10 @@ def scan_repository(
                 getattr(result, "manual_override_warnings", []) or []),
             manual_override_filename=getattr(
                 result, "manual_override_filename", "") or "",
+            # #956: the rejected-override note reaches the deliverable beside the
+            # loaded-override receipts
+            ignored_override_files=list(
+                getattr(result, "ignored_override_files", []) or []),
             # #307: the CHANGELOG-claimed coverage fields reach the
             # deliverable (the report generator and dynamic tester read
             # only this file).
@@ -1878,6 +1907,21 @@ def _vulnerable_counts(pipeline_output_path: str) -> dict | None:
     return triple
 
 
+def _ignored_override_note() -> dict:
+    """#956: the loader's record of the override file(s) it found and REJECTED on
+    the last ``check_manual_override`` call, shaped for a present-only merge into a
+    step summary / the result - ``{}`` when nothing was rejected, so a run with
+    nothing to report does not grow the key. Read from the loader (the owner of
+    the record) and not from the generated context, which does not exist on the
+    failure arm and, on the manual arm, has the key dropped as operator data
+    (a rejected OPENANT.md beside a loading OPENANT.json is still a rejection).
+    """
+    if not HAS_APP_CONTEXT:
+        return {}
+    noted = list(ignored_override_files() or [])
+    return {"ignored_override_files": noted} if noted else {}
+
+
 def _record_step_failure(ctx, result: ScanResult, step: str, exc: BaseException,
                         **summary_extra) -> None:
     """#726: a step that RAISED and whose failure the scan survived.
@@ -1950,7 +1994,9 @@ _DISCOVERY_COUNT_KEYS = ("directories_excluded",)
 # shebang_files_detected is PYTHON-ONLY — deliberately NOT in the universal
 # set, or every other language reads permanently "missing" (noise that
 # dilutes the real gaps); it forwards when present (the read is field-wise).
-_DISCOVERY_OPTIONAL_KEYS = ("shebang_files_detected",)
+# #955: the Swift scanner's manifests_skipped (#734) is forwarded field-wise like
+# the shebang count - optional because only the Swift scanner instruments it
+_DISCOVERY_OPTIONAL_KEYS = ("shebang_files_detected", "manifests_skipped")
 _DISCOVERY_MAP_KEYS = ("excluded_dir_names", "excluded_dir_examples")
 _DISCOVERY_OVERFLOW_KEY = "excluded_dir_names_overflow"
 _DISCOVERY_ALL_FIELDS = (*_DISCOVERY_COUNT_KEYS, *_DISCOVERY_MAP_KEYS,
@@ -2485,6 +2531,11 @@ def _write_scan_report(
             **(
                 {"manual_override_warnings": list(result.manual_override_warnings or [])}
                 if result.manual_override_warnings
+                else {}
+            ),
+            **(
+                {"ignored_override_files": list(result.ignored_override_files or [])}
+                if getattr(result, "ignored_override_files", [])
                 else {}
             ),
             **(

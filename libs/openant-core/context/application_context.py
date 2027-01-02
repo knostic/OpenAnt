@@ -137,6 +137,11 @@ class ApplicationContext:
     # _application_context_from_override (the warnings it printed) so the
     # scanner can carry them onto the result and the deliverable.
     override_warnings: list = field(default_factory=list)
+    # #956: an OPENANT.md that matched neither accepted shape was ignored with a
+    # stderr warning and no record on any result - CI discards stderr, so the run
+    # kept no trace that a hand-written override was passed over. Each entry is
+    # {"file": <name>, "reason": <the shape the loader needed>}.
+    ignored_override_files: list = field(default_factory=list)
     # the OVERRIDE FILE that matched (e.g. ".openant.json") — the banner
     # names the file actually present in the repo, not a generic guess.
     override_filename: str = ""
@@ -658,7 +663,30 @@ def _application_context_from_override(data: Any, filename: str) -> ApplicationC
             f"Warning: ignoring unknown key(s) in {filename}: {', '.join(sorted(str(k) for k in unknown))}",
             file=sys.stderr,
         )
+    # #956: this receipt is tool-written (the loader's own record of a REJECTED
+    # file); a loaded override authoring it would forge a record onto every
+    # deliverable - drop it from operator data
+    data.pop("ignored_override_files", None)
     return ApplicationContext(**{k: v for k, v in data.items() if k in known})
+
+
+_IGNORED_OVERRIDE_FILES: list = []
+
+
+def ignored_override_files() -> list:
+    """#956: the override files the last check_manual_override found and rejected
+    ({"file", "reason"} each) - empty when none was found or one loaded."""
+    return list(_IGNORED_OVERRIDE_FILES)
+
+
+def reset_ignored_override_files() -> None:
+    """#956: empty the record so a read after the next attempt reflects THAT
+    attempt alone. The record is process state that only the loader clears (on
+    entry); a caller whose attempt may not reach the loader - the scanner, whose
+    generator is stubbed in tests and may one day run twice in a process - calls
+    this before the attempt, rather than inheriting whatever the last loader run
+    in this process left behind."""
+    _IGNORED_OVERRIDE_FILES.clear()
 
 
 def check_manual_override(repo_path: Path) -> ApplicationContext | None:
@@ -674,6 +702,7 @@ def check_manual_override(repo_path: Path) -> ApplicationContext | None:
     Returns:
         ApplicationContext if manual override found, None otherwise.
     """
+    _IGNORED_OVERRIDE_FILES.clear()
     for filename in MANUAL_OVERRIDE_FILES:
         filepath = repo_path / filename
 
@@ -710,6 +739,10 @@ def check_manual_override(repo_path: Path) -> ApplicationContext | None:
                     except ImportError:
                         print("Warning: PyYAML not installed, cannot parse YAML frontmatter", file=sys.stderr)
                 else:
+                    _IGNORED_OVERRIDE_FILES.append({
+                        "file": filename,
+                        "reason": "neither a ```json block nor YAML frontmatter matched",
+                    })
                     # #735: the file was found and read, but neither shape matched.
                     # Falling through to the next candidate silently left an operator's
                     # hand-written override ignored with no trace (prose only, an
@@ -722,6 +755,8 @@ def check_manual_override(repo_path: Path) -> ApplicationContext | None:
                           f"frontmatter (see context/OPENANT_TEMPLATE.md).", file=sys.stderr)
 
         except Exception as e:
+            _IGNORED_OVERRIDE_FILES.append({
+                "file": filename, "reason": f"could not be parsed ({e})"})
             print(f"Warning: Could not parse {filename}: {e}", file=sys.stderr)
 
     return None
@@ -837,6 +872,10 @@ def generate_application_context(
         UnsupportedApplicationTypeError: If detected type is not supported.
     """
     repo_path = Path(repo_path)
+    if force_regenerate:
+        # the loader is skipped: a stale record from an earlier repo must not
+        # ride onto this generated context
+        _IGNORED_OVERRIDE_FILES.clear()
 
     # Check for manual override first
     if not force_regenerate:
@@ -930,6 +969,11 @@ def generate_application_context(
     # keys, and a raw ApplicationContext(**data) would raise an uncaught TypeError
     # ("unexpected keyword argument") that crashes context generation. Drop unknown
     # keys so only recognized fields reach the constructor.
+    # #956: the override file that was found and rejected rides onto the
+    # generated context (the stderr warning is not a record CI keeps)
+    # unconditional, like source/source_sha256: a model-supplied value of this
+    # key (prompt-injection-steerable) must never survive as a forged receipt
+    data["ignored_override_files"] = ignored_override_files()
     data = _context_kwargs_from_dict(data)
 
     # Validate and create context (will raise UnsupportedApplicationTypeError if invalid).

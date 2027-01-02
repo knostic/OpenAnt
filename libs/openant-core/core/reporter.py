@@ -730,6 +730,8 @@ def build_pipeline_output(
     manual_exclusions: int | None = None,
     manual_override_warnings: list | None = None,
     manual_override_filename: str = "",
+    # #956: the rejected-override note ({"file", "reason"}) - present-only
+    ignored_override_files: list | None = None,
     skipped_steps: list | None = None,
     skipped_step_reasons: dict | None = None,
     # #307: the multi-language coverage fields the CHANGELOG (2026-07-22)
@@ -1339,6 +1341,9 @@ def build_pipeline_output(
            if manual_override_warnings else {}),
         **({"manual_override_filename": manual_override_filename}
            if manual_override_filename else {}),
+        # #956: present-only like the receipts above
+        **({"ignored_override_files": list(ignored_override_files or [])}
+           if ignored_override_files else {}),
         "pipeline_stats": {
             "total_units": total_units,
             "reachable_units": reachable_units,
@@ -1627,7 +1632,10 @@ def safe_disclosure_filename(short_name: str) -> str:
     unicode lookalikes and encoding tricks are excluded by construction instead of
     by remembering to ban them.
     """
-    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", (short_name or "").strip())
+    # #949: the field passes the pipeline schema on presence only and may be a
+    # non-str (JSON) - coerce it here the way the standalone generate_all loop
+    # does, instead of raising AttributeError on the way to the filename
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", str(short_name or "").strip())
     cleaned = cleaned.strip("._-")[:64]
     return cleaned.upper() or "UNNAMED"
 
@@ -1718,9 +1726,12 @@ def generate_disclosure_docs(
         def _one(args):
             i, finding = args
             disclosure_text, usage = _generate_disclosure(finding, product_name, report_binding)
-            filename = f"DISCLOSURE_{i:02d}_{safe_disclosure_filename(finding['short_name'])}.md"
-            filepath = os.path.join(output_dir, filename)
+            # #949: the filename and path are built INSIDE the try - any failure
+            # after the adapter returned (the filename construction included)
+            # carries the billed call's usage on the exception
             try:
+                filename = f"DISCLOSURE_{i:02d}_{safe_disclosure_filename(finding['short_name'])}.md"
+                filepath = os.path.join(output_dir, filename)
                 with open_utf8(filepath, "w") as f:
                     f.write(disclosure_text)
             except BaseException as exc:

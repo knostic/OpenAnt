@@ -8353,5 +8353,8 @@ def build_post_patch_recovery_hint(
     if failed_patch and failed_patch.strip():
         lines.append("")
         lines.append("The previous (unverified) attempt, shown only to identify the intended semantic edit:")
-        lines.append(f"```diff\n{_unfenced_diff(failed_patch)}\n```")
+        # #958: the failed patch's diff is scanned text - fence it with the
+        # length-adaptive fence (a three-backtick diff context line closed the
+        # fixed fence and the lines after it read as the tool's own instructions)
+        lines.append(fence_block(_unfenced_diff(failed_patch), "diff"))
     return "\n".join(lines)

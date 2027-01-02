@@ -479,6 +479,50 @@ def usage_tokens(value) -> int:
     return max(0, int(usage_number(value)))
 
 
+def clamp_reported_counts(input_tokens, output_tokens, *,
+                          source: str) -> tuple[int, int, bool]:
+    """Clamp a LIVE provider-reported token pair at 0 — and make it LOUD (#950).
+
+    ``usage_tokens`` above is the same fold for PERSISTED numbers (#727); this
+    is its live twin and differs in one way: a negative here is a provider
+    defect the RUN must disclose, not a hostile file to read past. The clamp
+    keeps the merge honest (a -250 must not cancel a sibling's +100 and drop
+    the whole record — #950); the disclosure is the #605 accounting-error
+    kind — the count the provider sent was unusable, so the figure this call
+    contributes cannot be trusted — ticked on the module counter (→
+    ``get_totals()["accounting_errors"]`` → the step report's
+    ``accounting_error`` + ``cost_incomplete`` → the scan aggregate) and named
+    once on stderr. Before this, the clamp alone turned the base's loud record
+    (``price_usage``'s ``_billed_input < 0`` branch flipped ``cost_incomplete``)
+    into a complete-looking $0 one — a provider's ``-1`` "unknown" sentinel read
+    as a priced, complete call (PR#971 review F1).
+
+    Coerces exactly as the two sites it replaced did — ``int(x or 0)``, so
+    ``None``/0 read as 0 and a non-numeric raises the same ``TypeError`` — and
+    the marking side NEVER raises (the constructor caller is itself a raise in
+    flight: an accounting failure there would replace the provider's error,
+    the #609 ENG-1 class). Returns ``(input, output, clamped)`` so a caller
+    that builds a usage dict can carry the kind on the dict too.
+    """
+    raw_in = int(input_tokens or 0)
+    raw_out = int(output_tokens or 0)
+    clamped = raw_in < 0 or raw_out < 0
+    if clamped:
+        try:
+            record_accounting_error()
+        except Exception:
+            pass  # the counter is module-level: unreachable in-tree
+        try:
+            sys.stderr.write(
+                f"warning: {source}: the provider reported a negative token "
+                f"count (input={raw_in}, output={raw_out}); clamped to 0 and "
+                f"the run's accounting is marked incomplete "
+                f"(accounting_errors).\n")
+        except Exception:
+            pass  # a closed/broken stderr (#701) — the counter carried the signal
+    return max(0, raw_in), max(0, raw_out), clamped
+
+
 def usage_cost(value) -> float:
     """The cost reader: ``usage_number`` as a finite, non-negative float (#727).
 
@@ -988,6 +1032,12 @@ class TokenTracker:
             Dict with totals and per-call breakdown
         """
         with self._lock:
+            # #605 → #699 (PR#971 r2): the accounting-error counter is the
+            # THIRD incompleteness kind and it implies the flag — "both
+            # markers, never one without the other" (incomplete_markers'
+            # rule). Read once, before the dict, so the flag and the
+            # present-only key below derive from the same count.
+            _errs = _accounting_error_count()
             out = {
                 "total_calls": len(self.calls),
                 "total_input_tokens": self.total_input_tokens,
@@ -999,9 +1049,12 @@ class TokenTracker:
                 "total_turns": self.total_turns,
                 # #216: the cost figure is INCOMPLETE when any dispatched
                 # model had no pricing (its tokens counted, its dollars $0)
-                # — #626: or cached usage the record could not price.
+                # — #626: or cached usage the record could not price —
+                # #699: or an accounting error (a dropped hand-off, a
+                # clamped provider count) left the figure untrustworthy.
                 "cost_incomplete": bool(self._unpriced_models
-                                        or self._unpriced_cache_models),
+                                        or self._unpriced_cache_models
+                                        or _errs),
                 "unpriced_models": sorted(self._unpriced_models),
                 "calls": list(self.calls),
             }
@@ -1017,6 +1070,10 @@ class TokenTracker:
             # clean run's totals shape is byte-identical to pre-#697).
             if self._dropped_block_kinds:
                 out["dropped_block_kinds"] = dict(self._dropped_block_kinds)
+            # #605: present-only, the same key get_totals carries (#626/T8:
+            # the reconciliation surfaces must agree).
+            if _errs:
+                out["accounting_errors"] = _errs
             return out
 
     def get_totals(self) -> dict:
@@ -1027,6 +1084,14 @@ class TokenTracker:
             Dict with totals only
         """
         with self._lock:
+            # #605 → #699 (PR#971 r2): the counter implies the flag (see
+            # get_summary). This dict was the one writer #699 left deriving
+            # ``cost_incomplete`` from the two pricing kinds alone, so it
+            # published ``accounting_errors: N`` beside ``cost_incomplete:
+            # False`` — and core.tracking.get_usage (the scan envelope, the
+            # step snapshot, run_traced's footnote → the batch CSV column,
+            # the Go cost label) copies THIS flag and cannot see the counter.
+            _errs = _accounting_error_count()
             out = {
                 "total_calls": len(self.calls),
                 "total_input_tokens": self.total_input_tokens,
@@ -1036,7 +1101,8 @@ class TokenTracker:
                 # #624: the completion count (see get_summary).
                 "total_turns": self.total_turns,
                 "cost_incomplete": bool(self._unpriced_models
-                                        or self._unpriced_cache_models),
+                                        or self._unpriced_cache_models
+                                        or _errs),
                 "unpriced_models": sorted(self._unpriced_models),
             }
             # #626: present-only — a run with no cache usage serializes
@@ -1053,7 +1119,6 @@ class TokenTracker:
                 out["dropped_block_kinds"] = dict(self._dropped_block_kinds)
             # #605: present-only — a healthy run's totals serialize
             # byte-identical to pre-#605.
-            _errs = _accounting_error_count()
             if _errs:
                 out["accounting_errors"] = _errs
             return out
