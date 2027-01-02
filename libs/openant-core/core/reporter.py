@@ -1632,7 +1632,10 @@ def safe_disclosure_filename(short_name: str) -> str:
     unicode lookalikes and encoding tricks are excluded by construction instead of
     by remembering to ban them.
     """
-    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", (short_name or "").strip())
+    # #949: the field passes the pipeline schema on presence only and may be a
+    # non-str (JSON) - coerce it here the way the standalone generate_all loop
+    # does, instead of raising AttributeError on the way to the filename
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", str(short_name or "").strip())
     cleaned = cleaned.strip("._-")[:64]
     return cleaned.upper() or "UNNAMED"
 
@@ -1723,9 +1726,12 @@ def generate_disclosure_docs(
         def _one(args):
             i, finding = args
             disclosure_text, usage = _generate_disclosure(finding, product_name, report_binding)
-            filename = f"DISCLOSURE_{i:02d}_{safe_disclosure_filename(finding['short_name'])}.md"
-            filepath = os.path.join(output_dir, filename)
+            # #949: the filename and path are built INSIDE the try - any failure
+            # after the adapter returned (the filename construction included)
+            # carries the billed call's usage on the exception
             try:
+                filename = f"DISCLOSURE_{i:02d}_{safe_disclosure_filename(finding['short_name'])}.md"
+                filepath = os.path.join(output_dir, filename)
                 with open_utf8(filepath, "w") as f:
                     f.write(disclosure_text)
             except BaseException as exc:

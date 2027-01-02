@@ -36,6 +36,36 @@ def print_supported_types():
     print()
 
 
+def _print_unsupported_remedy(e: "UnsupportedApplicationTypeError", repo_path) -> None:
+    """The UNSUPPORTED-APPLICATION-TYPE remedy: the override file's required shape
+    (#957: both keys the loader requires) and the detected type's evidence."""
+    print()
+    print("=" * 60)
+    print("UNSUPPORTED APPLICATION TYPE")
+    print("=" * 60)
+    print()
+    print(f"Detected type: {e.detected_type}")
+    print()
+    print("OpenAnt currently supports these application types:")
+    for t in ApplicationType.supported_values():
+        info = APPLICATION_TYPE_INFO.get(t, {})
+        print(f"  - {t}: {info.get('description', '')}")
+    print()
+    print("To analyze this repository anyway, create a manual override file:")
+    print(f"  1. Create {repo_path}/OPENANT.md")
+    # #957: the loader (check_manual_override) requires BOTH keys - a file
+    # written as this step used to state it (application_type alone) fails to load
+    print("  2. Add a ```json block (or YAML frontmatter) declaring application_type (one of the supported types above) and purpose")
+    print("  3. See context/OPENANT_TEMPLATE.md for the full format")
+    print()
+
+    if e.evidence:
+        print("Evidence for detected type:")
+        for item in e.evidence:
+            print(f"  - {item}")
+        print()
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Generate application security context for vulnerability analysis",
@@ -224,30 +254,7 @@ Manual Override:
             print(f"Context saved to: {output_path}")
 
     except UnsupportedApplicationTypeError as e:
-        print()
-        print("=" * 60)
-        print("UNSUPPORTED APPLICATION TYPE")
-        print("=" * 60)
-        print()
-        print(f"Detected type: {e.detected_type}")
-        print()
-        print("OpenAnt currently supports these application types:")
-        for t in ApplicationType.supported_values():
-            info = APPLICATION_TYPE_INFO.get(t, {})
-            print(f"  - {t}: {info.get('description', '')}")
-        print()
-        print("To analyze this repository anyway, create a manual override file:")
-        print(f"  1. Create {args.repo_path}/OPENANT.md")
-        print("  2. Add a JSON block with application_type set to one of the supported types")
-        print("  3. See context/OPENANT_TEMPLATE.md for the full format")
-        print()
-
-        if e.evidence:
-            print("Evidence for detected type:")
-            for item in e.evidence:
-                print(f"  - {item}")
-            print()
-
+        _print_unsupported_remedy(e, args.repo_path)
         sys.exit(2)
 
     except Exception as e:
