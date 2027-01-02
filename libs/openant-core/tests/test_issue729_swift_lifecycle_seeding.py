@@ -409,6 +409,10 @@ def test_a_ruby_comment_only_gets_no_longer_seeds():
         {"name": "m", "unit_type": "function", "file_path": "lib/m.rb", "code": 'marker = "#"; gets'}))
     assert any(r.startswith("input_pattern:gets") for r in det._get_entry_point_reasons(
         {"name": "i", "unit_type": "function", "file_path": "lib/i.rb", "code": 'x = "#{gets}"'}))
+    # #951: a backtick command is a string literal too - its '#' interpolation
+    # is not a comment start, so a gets on the rest of that line keeps its seed
+    assert any(r.startswith("input_pattern:gets") for r in det._get_entry_point_reasons(
+        {"name": "b", "unit_type": "function", "file_path": "lib/b.rb", "code": 'out = `echo #{x}`; line = gets'}))
     # the delta audit's C729-D02: the quote state carries across lines, so an
     # interpolation on its own line inside a multi-line string keeps its seed
     assert any(r.startswith("input_pattern:gets") for r in det._get_entry_point_reasons(
