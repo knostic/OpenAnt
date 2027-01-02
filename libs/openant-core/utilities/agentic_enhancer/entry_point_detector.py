@@ -466,6 +466,13 @@ def _strip_ruby_comments(code: str) -> str:
     quote state carries across lines, so an interpolation on its own line
     inside a multi-line string (``"\n#{gets}\n"``) keeps its seed (the delta
     audit's C729-D02: a per-line reset read that ``#`` as a comment).
+    #951: a backtick command (a backtick-quoted ``echo`` whose
+    interpolation reads ``#{gets}``) is a third string
+    delimiter with the same escape and close handling, so the ``#`` inside
+    it is literal and the rest of the line survives the strip. An
+    unterminated backtick (an odd backtick in a heredoc) over-seeds the
+    same way an unterminated quote does; a ``%x{}`` command literal is in
+    the percent-literal residual above.
     Residual over-strips (false negatives, rare): a ``#`` inside a regex
     literal (``/ # /``), a ``%w``/``%Q``/``%r`` literal, a ``?#`` character
     literal or a nested quote inside an interpolation is read as a comment
@@ -489,7 +496,11 @@ def _strip_ruby_comments(code: str) -> str:
                     continue
                 if ch == quote:
                     quote = None
-            elif ch in ('"', "'"):
+            elif ch in ('"', "'", "`"):
+                # #951: a backtick command is a string literal too (its ``#``
+                # interpolation is not a comment start); before this the strip
+                # cut the line at the ``#`` and a bare gets on the rest of the
+                # line was never seen
                 quote = ch
             elif ch == '#':
                 cut = i
