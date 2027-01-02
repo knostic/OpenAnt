@@ -112,7 +112,9 @@ def test_the_two_stages_opt_in_and_the_agent_loop_does_not():
     question on the issue and stays out."""
     analysis = (_CORE / "core" / "analysis_core.py").read_text(encoding="utf-8")
     verifier = (_CORE / "utilities" / "finding_verifier.py").read_text(encoding="utf-8")
-    assert analysis.count("simple_text(binding, prompt, system=system_prompt, cache_system_prefix=True") == 1
+    # both calls: the first attempt AND the budget retry (the r1 catch - the
+    # first attempt had gone uncached while the test counted one occurrence)
+    assert analysis.count("simple_text(binding, prompt, system=system_prompt, cache_system_prefix=True") == 2
     assert "cache_system_prefix=True" in verifier
     enhancer_dir = _CORE / "utilities" / "agentic_enhancer"
     loop = "".join(p.read_text(encoding="utf-8") for p in enhancer_dir.glob("*.py"))

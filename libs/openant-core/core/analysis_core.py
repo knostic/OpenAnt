@@ -490,10 +490,11 @@ def analyze_unit(
     # deterministic length-empty class gets one retry that attacks the
     # cause (the budget) instead of a same-cap coin flip.
     # #692: the analyze stage's stable system prefix opts into prompt caching
-    # (5-minute TTL, the maintainer's ruling of 2026-09-24)
+    # (5-minute TTL, the maintainer's ruling of 2026-09-24) on BOTH the first
+    # attempt and the budget retry (the r1 catch: the first call went uncached)
     response = simple_text(binding, prompt, system=system_prompt, cache_system_prefix=True,
                            max_tokens=max_tokens) if max_tokens else \
-        simple_text(binding, prompt, system=system_prompt)
+        simple_text(binding, prompt, system=system_prompt, cache_system_prefix=True)
     elapsed = (datetime.now() - start_time).total_seconds()
 
     # Parse response
