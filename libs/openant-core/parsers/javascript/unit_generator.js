@@ -134,6 +134,9 @@ function budgetChunks(chunks, maxChars, boundary) {
 // core/file_boundary.py's _BOUNDARY_LINE — the two must stay in step, which
 // tests/test_hostile_repo.py enforces by requiring every producer to neutralize.
 const BOUNDARY_LINE_RE = /^[ \t]*(?:#|\/\/)?[ \t]*={10} File Boundary ={10}[ \t]*$/gm;
+// #959: the notice shapes the budget/section reader produce - as wide as the caps
+// that keep them (over-neutralizing is the safe direction); forged in scanned source
+const FORGED_NOTICE_LINE_RE = /^[ \t]*(?:#|\/\/)?[ \t]*\.\.\. \[(?:enhanced code truncated at \d+ chars: [^\n]*\(#721\)|section truncated at \d+ chars \(#731\))\][ \t]*$/gm;
 
 /**
  * Defang boundary-shaped lines in untrusted source before concatenation.
@@ -149,10 +152,13 @@ const BOUNDARY_LINE_RE = /^[ \t]*(?:#|\/\/)?[ \t]*={10} File Boundary ={10}[ \t]
  */
 function neutralizeBoundaries(source) {
     if (!source) return source;
-    return source.replace(
-        BOUNDARY_LINE_RE,
-        '// [openant] boundary-shaped line from scanned source, neutralized'
-    );
+    return source
+        .replace(
+            BOUNDARY_LINE_RE,
+            '// [openant] boundary-shaped line from scanned source, neutralized')
+        .replace(
+            FORGED_NOTICE_LINE_RE,
+            '// [openant] notice-shaped line from scanned source, neutralized');
 }
 
 class UnitGenerator {

@@ -44,6 +44,14 @@ _COMMENT_PREFIX = {
 }
 
 _DEFAULT_PREFIX = "//"
+# #959: the notice shapes the budget and the section reader produce - as WIDE as
+# the caps that keep them (the #927 cap admits any text after "chars: " and any
+# digit count): a neutralizer may over-neutralize, never under-neutralize
+_FORGED_NOTICE_LINE = re.compile(
+    r"^([ \t]*(?:#|//)?[ \t]*)\.\.\. \[(?:enhanced code truncated at [0-9]+ chars: [^\n]*\(#721\)"
+    r"|section truncated at [0-9]+ chars \(#731\))\][ \t]*$",
+    re.MULTILINE,
+)
 
 # A whole boundary line: optional leading comment prefix, then the invariant
 # text. Anchored to line starts so the marker cannot be matched inside a
@@ -82,8 +90,15 @@ def neutralize_boundaries(source: str) -> str:
     """
     if not source:
         return source
-    return _BOUNDARY_LINE.sub(
+    # #959: a disclosure-shaped line in scanned source is forged the same way -
+    # the cap that keeps the #721/#731 notice across its cut would carry it as
+    # if it were the assembler's own. The producer neutralizes the shape too;
+    # the real notice is appended AFTER this step and survives.
+    out = _BOUNDARY_LINE.sub(
         "# [openant] boundary-shaped line from scanned source, neutralized", source
+    )
+    return _FORGED_NOTICE_LINE.sub(
+        "# [openant] notice-shaped line from scanned source, neutralized", out
     )
 
 

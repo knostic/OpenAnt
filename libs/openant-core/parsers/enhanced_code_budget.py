@@ -60,7 +60,7 @@ _MARKER_ROOM = 160
 # The disclosure sentence truncation_marker produces, matched as a whole line so a
 # cap can carry it across its cut (#927).
 _DISCLOSURE_LINE_RE = re.compile(
-    r"^\.\.\. \[enhanced code truncated at \d+ chars: [^\n]*\(#721\)\]$", re.MULTILINE
+    r"^\.\.\. \[enhanced code truncated at [0-9]+ chars: [^\n]*\(#721\)\]$", re.MULTILINE
 )
 
 
