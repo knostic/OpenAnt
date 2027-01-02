@@ -399,6 +399,11 @@ def is_swift_framework_hook(func_data: Dict) -> bool:
     name = func_data.get('name') or ''
     if not isinstance(name, str) or not name:
         return False
+    # #952: the extractor reports a declared name as written - a hook name
+    # wrapped in backticks (``func `viewDidLoad```) arrives as "`viewDidLoad`"
+    # and the family rules compare the bare name; normalize here, where the
+    # rule reads it
+    name = name.strip('`')
     # (the final audit's C729-02, r6-F1's correction) the extractor emits a
     # computed-property accessor as a method row whose ``code`` is the getter
     # body — never a declaration of THIS method; a real hook row's code is its
@@ -418,8 +423,12 @@ def is_swift_framework_hook(func_data: Dict) -> bool:
     # negative on that shape only, disclosed). ``\bfunc\b`` keeps
     # ``funcscene(`` from reading as a declaration of ``scene``.
     _c = r'(?:(?:(?s:/\*(?:(?!\*/).)*\*/)|//[^\n]*+)\s*)*'
+    # #952: the declaration guard accepts the same spelling in the code - an
+    # optional backtick on each side of the name (the name alone was not
+    # enough: the guard then compared the bare name against code that still
+    # carried the backticks and rejected the method)
     if isinstance(code, str) and not re.search(
-            r'\bfunc\b\s*' + _c + re.escape(name) + r'\s*' + _c + r'[({<]', code):
+            r'\bfunc\b\s*' + _c + r'`?' + re.escape(name) + r'`?\s*' + _c + r'[({<]', code):
         return False
     # r17-F1: the view-layer lifecycle selectors, at ANY arity — ``viewDidLoad()``
     # is nullary, so the >=1-parameter accessor guard below would reject it. The
@@ -430,7 +439,7 @@ def is_swift_framework_hook(func_data: Dict) -> bool:
     if name in SWIFT_FRAMEWORK_HOOK_EXACT_NAMES or name in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES:
         signature = func_data.get('signature')
         if name in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES and isinstance(signature, (list, tuple)):
-            labels = [str(x) for x in signature]
+            labels = [str(x).strip('`') for x in signature]  # #952: the labels too
             if labels not in SWIFT_FRAMEWORK_HOOK_LABELED_NAMES[name]:
                 return False
         for key in ('parameters', 'signature'):
