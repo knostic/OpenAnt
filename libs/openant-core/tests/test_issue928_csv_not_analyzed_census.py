@@ -69,3 +69,13 @@ def test_no_census_prints_no_census_line():
 def test_the_census_line_uses_the_shared_renderer():
     from core.scan_census import format_census_human
     assert _format_census_line(CENSUS) == f"# Not analyzed: {format_census_human(CENSUS)}"
+
+
+def test_hand_edited_zero_census_is_not_printed():
+    text, _ = _export({"pipeline_stats": {"not_analyzed": {"limit": 0}}})
+    assert "# Not analyzed" not in text
+
+
+def test_positive_census_control_is_printed():
+    text, _ = _export({"pipeline_stats": {"not_analyzed": {"limit": 1}}})
+    assert text.splitlines()[0] == "# Not analyzed: limit truncation: 1"
