@@ -479,6 +479,50 @@ def usage_tokens(value) -> int:
     return max(0, int(usage_number(value)))
 
 
+def clamp_reported_counts(input_tokens, output_tokens, *,
+                          source: str) -> tuple[int, int, bool]:
+    """Clamp a LIVE provider-reported token pair at 0 — and make it LOUD (#950).
+
+    ``usage_tokens`` above is the same fold for PERSISTED numbers (#727); this
+    is its live twin and differs in one way: a negative here is a provider
+    defect the RUN must disclose, not a hostile file to read past. The clamp
+    keeps the merge honest (a -250 must not cancel a sibling's +100 and drop
+    the whole record — #950); the disclosure is the #605 accounting-error
+    kind — the count the provider sent was unusable, so the figure this call
+    contributes cannot be trusted — ticked on the module counter (→
+    ``get_totals()["accounting_errors"]`` → the step report's
+    ``accounting_error`` + ``cost_incomplete`` → the scan aggregate) and named
+    once on stderr. Before this, the clamp alone turned the base's loud record
+    (``price_usage``'s ``_billed_input < 0`` branch flipped ``cost_incomplete``)
+    into a complete-looking $0 one — a provider's ``-1`` "unknown" sentinel read
+    as a priced, complete call (PR#971 review F1).
+
+    Coerces exactly as the two sites it replaced did — ``int(x or 0)``, so
+    ``None``/0 read as 0 and a non-numeric raises the same ``TypeError`` — and
+    the marking side NEVER raises (the constructor caller is itself a raise in
+    flight: an accounting failure there would replace the provider's error,
+    the #609 ENG-1 class). Returns ``(input, output, clamped)`` so a caller
+    that builds a usage dict can carry the kind on the dict too.
+    """
+    raw_in = int(input_tokens or 0)
+    raw_out = int(output_tokens or 0)
+    clamped = raw_in < 0 or raw_out < 0
+    if clamped:
+        try:
+            record_accounting_error()
+        except Exception:
+            pass  # the counter is module-level: unreachable in-tree
+        try:
+            sys.stderr.write(
+                f"warning: {source}: the provider reported a negative token "
+                f"count (input={raw_in}, output={raw_out}); clamped to 0 and "
+                f"the run's accounting is marked incomplete "
+                f"(accounting_errors).\n")
+        except Exception:
+            pass  # a closed/broken stderr (#701) — the counter carried the signal
+    return max(0, raw_in), max(0, raw_out), clamped
+
+
 def usage_cost(value) -> float:
     """The cost reader: ``usage_number`` as a finite, non-negative float (#727).
 

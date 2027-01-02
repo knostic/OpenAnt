@@ -56,11 +56,17 @@ def _extract_usage(
     # #950: the one builder both the success and the error paths use - clamp
     # here too, so a provider-reported negative on a SUCCESSFUL call can no more
     # go net-negative at the merge than one on a failed call (the constructor
-    # clamp covers only the error class)
-    input_tokens = max(0, int(input_tokens or 0))
-    output_tokens = max(0, int(output_tokens or 0))
+    # clamp covers only the error class). PR#971 F1: the clamp runs BEFORE
+    # price_usage, whose ``_billed_input < 0`` branch was the one thing that
+    # made such a record read cost_incomplete at the base - so the clamp
+    # itself must leave the mark (the #605 accounting-error kind, ticked on
+    # the module counter by the helper and carried on this dict below), never
+    # a complete-looking $0 record for a count the provider could not report.
+    from utilities.llm_client import (clamp_reported_counts,
+                                      normalize_cache_usage, price_usage)
 
-    from utilities.llm_client import normalize_cache_usage, price_usage
+    input_tokens, output_tokens, _clamped = clamp_reported_counts(
+        input_tokens, output_tokens, source="report _extract_usage")
 
     cache_counts = normalize_cache_usage(usage_details)
     if pricing is None:
@@ -106,6 +112,13 @@ def _extract_usage(
         if priced.unpriced_cache:
             usage["cost_incomplete"] = True
             usage["unpriced_cache_models"] = [model]
+    if _clamped:
+        # #950/PR#971 F1: the third incompleteness kind (#605/#699), in the
+        # ``incomplete_markers`` spelling - the flag reaches ReportResult.usage
+        # and the stderr Cost: marker; the kind reaches the step report and the
+        # scan aggregate through the counter the helper ticked. Present-only.
+        usage["cost_incomplete"] = True
+        usage["accounting_errors"] = 1
     if usage_details is not None:
         # #211 pass-through capture: verbatim, informational only.
         usage["usage_details"] = usage_details
@@ -129,6 +142,8 @@ def _merge_usage(usages: list[dict]) -> dict:
     # cache-unpriced ids union SEPARATELY from _unpriced — merging the two
     # kinds would assert that a priced model has no pricing record.
     _unpriced_cache: list[str] = []
+    # #950/PR#971 F1: the accounting-error kind sums (a count, not ids).
+    _accounting_errors = 0
     _cache_read = 0
     _cache_write = 0
     # #624: the completions the merged spend covers — the report phase
@@ -147,6 +162,7 @@ def _merge_usage(usages: list[dict]) -> dict:
                 _unpriced_cache.append(m)
         _cache_read += int(u.get("cache_read_tokens") or 0)
         _cache_write += int(u.get("cache_write_tokens") or 0)
+        _accounting_errors += int(u.get("accounting_errors") or 0)
         merged["input_tokens"] += u["input_tokens"]
         merged["output_tokens"] += u["output_tokens"]
         merged["total_tokens"] += u["total_tokens"]
@@ -162,6 +178,10 @@ def _merge_usage(usages: list[dict]) -> dict:
     if _unpriced_cache:
         # the same determinism + flag-hardening rule, for the cache kind
         merged["unpriced_cache_models"] = sorted(_unpriced_cache)
+        merged["cost_incomplete"] = True
+    if _accounting_errors > 0:
+        # the same flag-hardening rule, for the #605 kind (present-only)
+        merged["accounting_errors"] = _accounting_errors
         merged["cost_incomplete"] = True
     # present-only: a merge of no-cache usages keeps the pre-#626 key set
     if _cache_read:

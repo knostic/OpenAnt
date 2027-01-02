@@ -121,3 +121,145 @@ def test_a_negative_count_on_a_successful_call_does_not_drop_the_siblings_spend(
     reporter.generate_disclosure_docs(str(results_path), str(tmp_path / "disclosures"), registry={"report": binding})
     recorded = [c for c in tracking.get_global_tracker().calls]
     assert sum(c["input_tokens"] for c in recorded) == 100, recorded
+
+
+# ---------------------------------------------------------------------------
+# PR#971 review F1: the clamp must be LOUD. At the base a negative count made
+# the record read ``cost_incomplete`` (price_usage's ``_billed_input < 0``
+# branch — mislabeled as a cache kind, but set); the clamp alone runs BEFORE
+# price_usage and so produced a complete-looking $0 record with no field,
+# counter or stderr marker. A clamped count is the #605 accounting-error kind.
+# ---------------------------------------------------------------------------
+import io  # noqa: E402
+import contextlib  # noqa: E402
+
+import pytest  # noqa: E402
+
+from core.tracking import cost_marker  # noqa: E402
+from utilities import llm_client  # noqa: E402
+from utilities.llm.adapter import LLMRefusalError  # noqa: E402
+
+_P = {"input": 3.0, "output": 15.0, "cache_read": 0.1, "cache_write": 1.25}
+
+
+def _totals():
+    return llm_client.get_global_tracker().get_totals()
+
+
+@pytest.mark.parametrize("counts", [(-250, 20), (-1, -1), (100, -10)],
+                         ids=["neg-input", "unknown-sentinel", "neg-output"])
+def test_a_clamped_count_marks_the_usage_dict_and_ticks_the_counter(counts):
+    """The builder: a clamped record is never ``cost_incomplete``-absent. The
+    kind is the existing #605/#699 one (``accounting_errors``, the
+    incomplete_markers spelling), the module counter carries it to the step
+    report / scan aggregate, and the human Cost: marker is non-empty."""
+    tracking.reset_tracking()
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        u = gen._extract_usage(counts[0], counts[1], "m", None, _P)
+    assert (u["input_tokens"], u["output_tokens"]) == (max(0, counts[0]), max(0, counts[1]))
+    assert u.get("cost_incomplete") is True, u
+    assert u.get("accounting_errors") == 1, u
+    assert "unpriced_models" not in u and "unpriced_cache_models" not in u, u  # not a pricing gap
+    assert _totals().get("accounting_errors") == 1, _totals()
+    assert _totals()["cost_incomplete"] is False  # the tracker's own flag is pricing-only (#605 design)
+    assert cost_marker(u) != ""
+    assert "negative token count" in err.getvalue(), err.getvalue()
+
+
+def test_a_clean_count_leaves_no_mark_and_no_counter():
+    """The control: positive / None counts keep the exact pre-#626 four-key
+    shape (present-only), tick nothing and print nothing."""
+    tracking.reset_tracking()
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        u = gen._extract_usage(100, 10, "m", None, _P)
+        z = gen._extract_usage(None, 0, "m", None, _P)
+    assert set(u) == {"input_tokens", "output_tokens", "total_tokens", "cost_usd"}, u
+    assert set(z) == {"input_tokens", "output_tokens", "total_tokens", "cost_usd"}, z
+    assert "accounting_errors" not in _totals()
+    assert err.getvalue() == ""
+
+
+def test_the_error_constructor_ticks_the_counter_when_it_clamps():
+    """The constructor site is load-bearing on its own: the reporter's
+    billed-failure gate reads the attributes AFTER the clamp, so a -250/0 raise
+    reads 0/0 there and is never extracted — the mark must be made here."""
+    tracking.reset_tracking()
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        e = LLMResponseError("refused", input_tokens=-250, output_tokens=0)
+    assert (e.input_tokens, e.output_tokens) == (0, 0)
+    assert not (e.input_tokens or e.output_tokens or e.usage_details)  # the gate skips it
+    assert _totals().get("accounting_errors") == 1, _totals()
+    assert "LLMResponseError" in err.getvalue() and "input=-250" in err.getvalue(), err.getvalue()
+    # the subclass names itself; a clean construction ticks nothing
+    with contextlib.redirect_stderr(err):
+        LLMRefusalError("blocked", input_tokens=5, output_tokens=-1)
+        LLMResponseError("plain", input_tokens=7, output_tokens=3)
+        LLMResponseError("none")
+    assert _totals().get("accounting_errors") == 2, _totals()
+    assert "LLMRefusalError" in err.getvalue()
+
+
+def test_the_merge_sums_the_kind_and_hardens_the_flag():
+    tracking.reset_tracking()
+    clean = {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110, "cost_usd": 0.00045}
+    marked = {"input_tokens": 0, "output_tokens": 20, "total_tokens": 20, "cost_usd": 0.0003,
+              "accounting_errors": 1}  # ids-without-flag: the flag hardens, as for the other two kinds
+    m = gen._merge_usage([clean, marked, dict(marked)])
+    assert m.get("accounting_errors") == 2 and m.get("cost_incomplete") is True, m
+    assert "unpriced_models" not in m and "unpriced_cache_models" not in m
+    c = gen._merge_usage([clean, dict(clean)])
+    assert "accounting_errors" not in c and "cost_incomplete" not in c, c
+
+
+def test_the_lifecycle_surfaces_the_mark_on_the_result_and_the_totals(tmp_path, monkeypatch):
+    """The r1 witness end to end: a successful call reporting -250/20 beside
+    a 100/10 sibling. The siblings' spend survives (the #950 fix) AND the
+    report's usage reads incomplete, the tracker totals carry the kind, and
+    the stderr Cost: line carries the marker — never a complete-looking record."""
+    from utilities.llm import CompletionResult, TextBlock
+
+    class _NegAdapter(_Adapter):
+        def __init__(self):
+            self.turn = 0
+
+        def complete(self, **kwargs):
+            self.turn += 1
+            if self.turn == 2:
+                return CompletionResult(content=(TextBlock("d"),), input_tokens=-250, output_tokens=20, stop_reason="end_turn")
+            return CompletionResult(content=(TextBlock("d"),), input_tokens=100, output_tokens=10, stop_reason="end_turn")
+
+    tracking.reset_tracking()
+    from utilities import llm as _ullm
+    monkeypatch.setattr(_ullm, "lookup_pricing", lambda b: _Adapter.pricing.get(b.model))
+    binding = PhaseBinding(phase="report", adapter=_NegAdapter(), model="fake-model", provider_name="fake")
+    results_path = _pipeline(tmp_path, ["vuln-1", "vuln-2"])
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        result = reporter.generate_disclosure_docs(str(results_path), str(tmp_path / "disclosures"),
+                                                   registry={"report": binding})
+    recorded = tracking.get_global_tracker().calls
+    assert sum(c["input_tokens"] for c in recorded) == 100, recorded
+    assert result.usage.cost_incomplete is True, result.usage
+    assert result.usage.unpriced_models == [] and result.usage.unpriced_cache_models == []
+    assert _totals().get("accounting_errors") == 1, _totals()
+    cost_line = [ln for ln in err.getvalue().splitlines() if ln.strip().startswith("Cost:")]
+    assert cost_line and "incomplete" in cost_line[0], err.getvalue()
+
+
+def test_the_failed_call_lifecycle_ticks_the_counter_too(tmp_path, monkeypatch):
+    """The #950 shape itself (a billed failure carrying -250/20): the
+    siblings' spend survives AND the run carries the accounting-error kind."""
+    def _generator(finding, _product, _binding):
+        if finding["short_name"] == "vuln-2":
+            raise LLMResponseError("refused", input_tokens=-250, output_tokens=20)
+        return "text", {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110,
+                        "cost_usd": 0.00045, "completions": 1}
+
+    with pytest.raises(LLMResponseError):
+        _run(tmp_path, monkeypatch, _generator)
+    recorded = tracking.get_global_tracker().calls
+    assert sum(c["input_tokens"] for c in recorded) == 100, recorded
+    assert _totals().get("accounting_errors") == 1, _totals()
