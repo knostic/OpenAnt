@@ -183,6 +183,10 @@ const FileBoundary = "\n\n// ========== File Boundary ==========\n\n"
 // to line starts. Mirrors _BOUNDARY_LINE in core/file_boundary.py.
 var boundaryLineRe = regexp.MustCompile(`(?m)^[ \t]*(?:#|//)?[ \t]*={10} File Boundary ={10}[ \t]*$`)
 
+// #959: the notice shapes the budget/section reader produce - as wide as the caps
+// that keep them (over-neutralizing is the safe direction)
+var forgedNoticeLineRe = regexp.MustCompile(`(?m)^[ \t]*(?:#|//)?[ \t]*\.\.\. \[(?:enhanced code truncated at \d+ chars: [^\n]*\(#721\)|section truncated at \d+ chars \(#731\))\][ \t]*$`)
+
 // NeutralizeBoundaries defangs boundary-shaped lines in untrusted source before
 // concatenation.
 //
@@ -195,6 +199,8 @@ func NeutralizeBoundaries(source string) string {
 	if source == "" {
 		return source
 	}
-	return boundaryLineRe.ReplaceAllString(
+	out := boundaryLineRe.ReplaceAllString(
 		source, "// [openant] boundary-shaped line from scanned source, neutralized")
+	return forgedNoticeLineRe.ReplaceAllString(
+		out, "// [openant] notice-shaped line from scanned source, neutralized")
 }
