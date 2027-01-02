@@ -322,8 +322,21 @@ class LLMResponseError(LLMError):
                  input_tokens: int = 0, output_tokens: int = 0,
                  usage_details: Optional[dict] = None):
         super().__init__(message)
-        self.input_tokens = int(input_tokens or 0)
-        self.output_tokens = int(output_tokens or 0)
+        # #950: a provider may report a negative count on a failed call; the
+        # disclosure loop's merged usage would otherwise go net-negative and
+        # drop the whole record, siblings included - clamp at the one point
+        # every reader of these attributes shares (the persisted reader already
+        # applies the same max(0, .) fold). The clamp is LOUD (PR#971 F1): a
+        # clamped count is a provider defect the run discloses through the
+        # #605 accounting-error counter - here and nowhere downstream, because
+        # the reporter's billed-failure gate reads these attributes AFTER the
+        # clamp (a -250/0 raise reads 0/0 there and is never extracted).
+        # Lazy import: this module is the adapter interface layer and stays
+        # import-light; llm_client is already loaded by the time any adapter
+        # raises (utilities.llm.helpers imports it at package import).
+        from utilities.llm_client import clamp_reported_counts
+        self.input_tokens, self.output_tokens, _ = clamp_reported_counts(
+            input_tokens, output_tokens, source=type(self).__name__)
         self.usage_details = usage_details
 
 
