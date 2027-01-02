@@ -30,7 +30,7 @@ import csv
 import sys
 import os
 from utilities.file_io import normalize_results, read_json
-from core.scan_census import format_census_human
+from core.scan_census import census_from_step_summary, format_census_human
 
 from core.verdict_taxonomy import (SEVERITIES as _SEVERITIES, SEVERITY_FINDING_VERDICTS,
                                   severity_display_verdict)
@@ -124,8 +124,8 @@ def _load_not_analyzed_census(experiment_path: str) -> dict | None:
     if data is None:
         return None
     stats = data.get("pipeline_stats")
-    census = stats.get("not_analyzed") if isinstance(stats, dict) else None
-    return census if isinstance(census, dict) and census else None
+    census = census_from_step_summary(stats) if isinstance(stats, dict) else {}
+    return census or None
 
 
 def _format_census_line(census: dict) -> str:
