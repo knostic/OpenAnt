@@ -62,7 +62,7 @@ class FakeBinding:
             # interface it stands in for absorbed the difference. A fake must be at
             # least as strict as the thing it replaces, or it tests the caller's
             # imagination instead of the caller.
-            def complete(self, *, model, system, messages, max_tokens, tools=None):
+            def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
                 if outer._raises:
                     raise outer._raises
                 # Model BOTH protocol shapes, because production now has two paths

@@ -277,7 +277,7 @@ def test_verifier_real_loop_persists_usage_details():
         def __init__(self):
             self.turn = 0
 
-        def complete(self, *, model, max_tokens, system, tools, messages):
+        def complete(self, *, model, max_tokens, system, tools, messages, cache_system_prefix=False):
             self.turn += 1
             if self.turn == 1:
                 # One tool-use turn with details, then a finish turn.
@@ -322,7 +322,7 @@ def test_agent_real_loop_persists_usage_details():
         def __init__(self):
             self.turn = 0
 
-        def complete(self, *, model, max_tokens, system, tools, messages):
+        def complete(self, *, model, max_tokens, system, tools, messages, cache_system_prefix=False):
             self.turn += 1
             if self.turn == 1:
                 return CompletionResult(
@@ -415,7 +415,7 @@ def test_verifier_loop_totals_immune_to_details():
         def __init__(self):
             self.turn = 0
 
-        def complete(self, *, model, max_tokens, system, tools, messages):
+        def complete(self, *, model, max_tokens, system, tools, messages, cache_system_prefix=False):
             self.turn += 1
             if self.turn == 1:
                 return CompletionResult(

@@ -30,7 +30,7 @@ class _Adapter:
     def __init__(self, text):
         self._text = text
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         # Match the real keyword-only adapter signature, and resolve TextBlock at
         # CALL TIME as the generator does — a module-top import would bind a stale
         # class if another test reimports utilities.llm.adapter, and the

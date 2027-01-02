@@ -131,7 +131,7 @@ class TestPipelineLLMModeLog:
         # offline -- llm_client.py no longer constructs anthropic.Anthropic
         # directly, it goes through utilities.llm.build_adapter().
         class FakeAdapter:
-            def complete(self, *, model, system, messages, max_tokens, tools=None):
+            def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
                 return CompletionResult(
                     content=[TextBlock(text="```diff\n--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@\n-old\n+new\n```")],
                     input_tokens=1,
@@ -207,7 +207,7 @@ class TestModelUnavailableAbortsPipeline:
         monkeypatch.setattr("sys.stdin", _NonInteractiveStdin())
 
         class FakeAdapter:
-            def complete(self, *, model, system, messages, max_tokens, tools=None):
+            def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
                 raise LLMNotFoundError("model: claude-opus-4-6")
 
         monkeypatch.setattr(llm_client, "build_adapter", lambda provider_config: FakeAdapter())
@@ -247,7 +247,7 @@ class TestModelUnavailableAbortsPipeline:
         )
 
         class FakeAdapter:
-            def complete(self, *, model, system, messages, max_tokens, tools=None):
+            def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
                 raise LLMNotFoundError("model: claude-opus-4-6")
 
         monkeypatch.setattr(llm_client, "build_adapter", lambda provider_config: FakeAdapter())

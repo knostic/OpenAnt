@@ -229,6 +229,7 @@ class OllamaAdapter:
         messages: list[Message],
         max_tokens: int,
         tools: Optional[list[ToolDef]] = None,
+        cache_system_prefix: bool = False,
     ) -> CompletionResult:
         request: dict[str, Any] = {
             "model": model,

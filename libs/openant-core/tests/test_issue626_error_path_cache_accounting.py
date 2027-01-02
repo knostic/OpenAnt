@@ -84,7 +84,7 @@ class _AnthAdapter:
         self._empty = empty
         self.pricing = pricing
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         return anthropic_mod._response_to_unified(
             _anth_resp(self._usage, empty=self._empty))
 
@@ -131,7 +131,7 @@ class _ChatAdapter:
         self._mode = mode
         self.pricing = pricing
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         return openai_mod._response_to_unified(
             _chat_resp(self._usage, mode=self._mode),
             adapter="OpenRouterAdapter")

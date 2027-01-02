@@ -240,7 +240,7 @@ class _FinishScriptedAdapter:
         self._responses = responses
         self._n = 0
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         from utilities.llm import ToolUseBlock, CompletionResult  # noqa: PLC0415
         self._n += 1
         resp = self._responses[min(self._n, len(self._responses)) - 1]

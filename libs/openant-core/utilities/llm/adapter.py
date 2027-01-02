@@ -397,6 +397,7 @@ class LLMAdapter(Protocol):
         messages: list[Message],
         max_tokens: int,
         tools: Optional[list[ToolDef]] = None,
+        cache_system_prefix: bool = False,
     ) -> CompletionResult:
         """Send one completion request, return the parsed result.
 
@@ -416,6 +417,10 @@ class LLMAdapter(Protocol):
                 ``False`` MUST raise :class:`LLMResponseError` if
                 ``tools`` is non-empty, rather than silently dropping
                 the tools.
+            cache_system_prefix: #692: opt this call's stable system prefix
+                into prompt caching (the 5-minute TTL). Honoured by the
+                Anthropic-shaped adapters (anthropic, bedrock); accepted and
+                ignored by the others, which cache automatically or not at all.
 
         Raises:
             LLMAuthError, LLMRateLimitError, LLMConnectionError,

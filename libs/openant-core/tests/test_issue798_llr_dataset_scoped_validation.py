@@ -85,7 +85,7 @@ class FakeAdapter:
         self._responses = list(responses or [])
         self.calls: List[dict] = []
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         from utilities.llm import CompletionResult, TextBlock
 
         self.calls.append({"prompt": messages[0].content[0].text,

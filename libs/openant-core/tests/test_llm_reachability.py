@@ -46,7 +46,7 @@ class FakeAdapter:
         self._responses = list(responses)
         self.calls: List[dict] = []
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         from utilities.llm import CompletionResult, TextBlock
 
         # ``simple_text`` builds a single TextBlock user message, so

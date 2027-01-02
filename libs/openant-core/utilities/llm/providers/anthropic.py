@@ -201,6 +201,7 @@ class AnthropicAdapter:
         messages: list[Message],
         max_tokens: int,
         tools: Optional[list[ToolDef]] = None,
+        cache_system_prefix: bool = False,
     ) -> CompletionResult:
         # supports_tools=True so we don't gate-check `tools` here —
         # the contract allows tools through.
@@ -209,8 +210,19 @@ class AnthropicAdapter:
             "max_tokens": max_tokens,
             "messages": [_message_to_anthropic(m) for m in messages],
         }
+        # #692 (the maintainer's ruling of 2026-09-24): the two stages' stable
+        # system prefixes opt into prompt caching with the 5-minute TTL - an
+        # ephemeral cache_control block on the (single) system block. The
+        # default request stays byte-identical to the pre-#692 shape.
         if system is not None:
-            request["system"] = system
+            if cache_system_prefix:
+                request["system"] = [{
+                    "type": "text",
+                    "text": system,
+                    "cache_control": {"type": "ephemeral"},
+                }]
+            else:
+                request["system"] = system
         if tools:
             request["tools"] = [_tool_to_anthropic(t) for t in tools]
         # #625: the configured thinking policy, verbatim. Absent ⇒ NO key —

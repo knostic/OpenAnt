@@ -73,7 +73,7 @@ class _FinishAdapter:
     def __init__(self):
         self.seen_messages = []
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.seen_messages.append(messages)
         from utilities.llm import ToolUseBlock
         from utilities.llm.adapter import CompletionResult

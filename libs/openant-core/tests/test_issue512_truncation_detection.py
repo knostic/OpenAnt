@@ -27,7 +27,7 @@ class _FakeAdapter:
         self._text = text
         self.stop_reason = stop_reason
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         return llm_adapter.CompletionResult(
             content=(llm_adapter.TextBlock(self._text),),
             input_tokens=10,

@@ -100,7 +100,7 @@ class _UnparseableTextAdapter:
     supports_tools = True
     pricing = {"claude-x": {"input": 1.0, "output": 1.0}}
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         return CompletionResult(
             content=[TextBlock("prose, no json here")],
             input_tokens=1, output_tokens=1, stop_reason="end_turn",
@@ -112,7 +112,7 @@ class _NoToolCallsAdapter:
     supports_tools = True
     pricing = {"claude-x": {"input": 1.0, "output": 1.0}}
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         return CompletionResult(
             content=[TextBlock("partial reasoning that got cut off")],
             input_tokens=1, output_tokens=1, stop_reason="max_tokens",
@@ -127,7 +127,7 @@ class _MaxIterationsAdapter:
     def __init__(self):
         self.calls = 0
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.calls += 1
         return CompletionResult(
             content=[ToolUseBlock(id=f"t{self.calls}", name="search_usages",
@@ -141,7 +141,7 @@ class _FinishWithoutAgreeAdapter:
     supports_tools = True
     pricing = {"claude-x": {"input": 1.0, "output": 1.0}}
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         return CompletionResult(
             content=[ToolUseBlock(id="finish-1", name="finish",
                                   input={"correct_finding": "vulnerable",
@@ -156,7 +156,7 @@ class _FinishWithAgreeTrueAdapter:
     supports_tools = True
     pricing = {"claude-x": {"input": 1.0, "output": 1.0}}
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         return CompletionResult(
             content=[ToolUseBlock(id="finish-1", name="finish",
                                   input={"agree": True, "correct_finding": "vulnerable",
@@ -406,7 +406,7 @@ class _RaisingAdapter:
     supports_tools = True
     pricing = {"claude-x": {"input": 1.0, "output": 1.0}}
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         from utilities.llm import LLMResponseError
         raise LLMResponseError("empty completion (refusal)")
 

@@ -91,7 +91,7 @@ class _TruncatingAdapter:
     def __init__(self):
         self.calls = 0
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         self.calls += 1
         return CompletionResult(
             content=[TextBlock("partial reasoning that got cut off")],

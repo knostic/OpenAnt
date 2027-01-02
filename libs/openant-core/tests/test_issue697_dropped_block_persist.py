@@ -278,7 +278,7 @@ def test_issue697_verify_leg_threads_the_diagnostic():
 
     class _StubAdapter:
         name = "stub"
-        def complete(self, *, model, system, messages, max_tokens, tools=None):
+        def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
             return _mk({"thinking": 1, "tool_use": 2})
 
     class _Binding:
@@ -323,7 +323,7 @@ def test_issue697_verify_conversation_loop_carries_kinds():
         name = "stub"
         supports_tools = True
 
-        def complete(self, *, model, system, messages, max_tokens, tools=None):
+        def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
             return CompletionResult(
                 content=(TextBlock("not json"),),
                 stop_reason="end_turn",
@@ -363,7 +363,7 @@ def test_issue697_enhance_loop_carries_kinds():
         name = "stub"
         supports_tools = True
 
-        def complete(self, *, model, system, messages, max_tokens, tools=None):
+        def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
             return CompletionResult(
                 content=(TextBlock("plain text, no finish tool"),),
                 stop_reason="end_turn",
@@ -462,7 +462,7 @@ def test_issue697_agent_raise_path_carries_kinds():
         supports_tools = True
         n = 0
 
-        def complete(self, *, model, system, messages, max_tokens, tools=None):
+        def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
             _RaisingAdapter.n += 1
             if _RaisingAdapter.n == 1:
                 return CompletionResult(

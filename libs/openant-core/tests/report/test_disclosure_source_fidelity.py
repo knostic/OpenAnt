@@ -286,7 +286,7 @@ class _FakeAdapter:
     supports_tools = True
     last_prompt: str = ""
 
-    def complete(self, *, model, system, messages, max_tokens, tools=None):
+    def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
         from utilities.llm import CompletionResult, TextBlock
 
         _FakeAdapter.last_prompt = messages[0].content[0].text

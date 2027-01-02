@@ -161,7 +161,7 @@ class TestAdapterProtocol:
             name = "dummy"
             supports_tools = False
 
-            def complete(self, *, model, system, messages, max_tokens, tools=None):
+            def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
                 return CompletionResult(
                     content=[TextBlock("ok")],
                     input_tokens=1,
@@ -179,7 +179,7 @@ class TestAdapterProtocol:
             name = "x"
             supports_tools = False
 
-            def complete(self, *, model, system, messages, max_tokens, tools=None):
+            def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
                 return CompletionResult(
                     content=[], input_tokens=0, output_tokens=0, stop_reason="end_turn"
                 )

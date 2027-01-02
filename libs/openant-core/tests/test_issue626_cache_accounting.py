@@ -679,7 +679,7 @@ def test_llr_checkpoint_record_keeps_cache_incompleteness_loud(tmp_path):
         name = "openai"
         supports_tools = True
 
-        def complete(self, *, model, system, messages, max_tokens, tools=None):
+        def complete(self, *, model, system, messages, max_tokens, tools=None, cache_system_prefix=False):
             return CompletionResult(
                 content=[TextBlock(_json.dumps(
                     {"signals": [{"unit_id": "a:f1", "kind": "entry_point",
