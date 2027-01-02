@@ -634,6 +634,11 @@ def scan_repository(
                     # to disclose a repo-controlled security model in a way
                     # a hostile file cannot steer. Carry the exclusion
                     # volume + warnings onto the result (the R5 pattern).
+                    # #956: an override file found and rejected is a record on
+                    # the result (and the step report) - the generated context
+                    # carries the note the stderr warning could not keep
+                    result.ignored_override_files = list(
+                        getattr(context, "ignored_override_files", []) or [])
                     if getattr(context, "source", "") == "manual":
                         result.context_source = "repo_manual"
                         result.manual_exclusions = len(
@@ -1614,6 +1619,10 @@ def scan_repository(
                 getattr(result, "manual_override_warnings", []) or []),
             manual_override_filename=getattr(
                 result, "manual_override_filename", "") or "",
+            # #956: the rejected-override note reaches the deliverable beside the
+            # loaded-override receipts
+            ignored_override_files=list(
+                getattr(result, "ignored_override_files", []) or []),
             # #307: the CHANGELOG-claimed coverage fields reach the
             # deliverable (the report generator and dynamic tester read
             # only this file).
@@ -2485,6 +2494,11 @@ def _write_scan_report(
             **(
                 {"manual_override_warnings": list(result.manual_override_warnings or [])}
                 if result.manual_override_warnings
+                else {}
+            ),
+            **(
+                {"ignored_override_files": list(result.ignored_override_files or [])}
+                if getattr(result, "ignored_override_files", [])
                 else {}
             ),
             **(

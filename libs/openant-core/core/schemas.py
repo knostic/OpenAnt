@@ -287,6 +287,9 @@ class ScanResult:
     # the OVERRIDE FILE that actually matched (OPENANT.json / .openant.md /
     # ...) — the banner names the file present in the repo, not a guess.
     manual_override_filename: str = ""
+    # #956: an OPENANT.md found and rejected ({"file", "reason"}) - carried even
+    # though no override loaded, so the deliverable records the passed-over file
+    ignored_override_files: list = field(default_factory=list)
     # Provenance for a repo-supplied threat model (context_source ==
     # "threat_model"). sha256 is over the raw file bytes so a scan can be tied
     # to the exact file that shaped it; None (never the empty-string hash) when
@@ -379,6 +382,9 @@ class ScanResult:
                if self.manual_override_warnings else {}),
             **({"manual_override_filename": self.manual_override_filename}
                if self.manual_override_filename else {}),
+            # #956: the rejected-override note reaches the envelope present-only
+            **({"ignored_override_files": self.ignored_override_files}
+               if self.ignored_override_files else {}),
             "degraded": self.degraded,
         }
 

@@ -730,6 +730,8 @@ def build_pipeline_output(
     manual_exclusions: int | None = None,
     manual_override_warnings: list | None = None,
     manual_override_filename: str = "",
+    # #956: the rejected-override note ({"file", "reason"}) - present-only
+    ignored_override_files: list | None = None,
     skipped_steps: list | None = None,
     skipped_step_reasons: dict | None = None,
     # #307: the multi-language coverage fields the CHANGELOG (2026-07-22)
@@ -1339,6 +1341,9 @@ def build_pipeline_output(
            if manual_override_warnings else {}),
         **({"manual_override_filename": manual_override_filename}
            if manual_override_filename else {}),
+        # #956: present-only like the receipts above
+        **({"ignored_override_files": list(ignored_override_files or [])}
+           if ignored_override_files else {}),
         "pipeline_stats": {
             "total_units": total_units,
             "reachable_units": reachable_units,
