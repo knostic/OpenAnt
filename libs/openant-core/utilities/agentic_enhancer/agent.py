@@ -79,11 +79,11 @@ def cap_tool_result_content(result: dict, limit: int = MAX_TOOL_RESULT_CHARS) ->
     results are truncated with an explicit marker so the model knows content
     was elided.
     """
-    content = json.dumps(result)
-    if len(content) <= limit:
-        return content
-    marker = "\n... (truncated)"
-    return content[: limit - len(marker)] + marker
+    # #954: the cut keeps a #731 section marker the content carries (the same
+    # class as #927 at the prompt caps) - the serialized result is cut and the
+    # marker the reader needs survives after the generic one
+    from parsers.enhanced_code_budget import cap_keeping_disclosure
+    return cap_keeping_disclosure(json.dumps(result), limit, tail_only=True)
 
 
 # Convert the dict-form TOOL_DEFINITIONS list to typed ToolDef instances

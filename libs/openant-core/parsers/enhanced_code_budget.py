@@ -57,14 +57,46 @@ MAX_ENHANCED_CODE_CHARS_OPTION = "max_enhanced_chars"
 _MARKER_ROOM = 160
 
 
-# The disclosure sentence truncation_marker produces, matched as a whole line so a
-# cap can carry it across its cut (#927).
+# The notice sentences truncation_marker and the #731 section reader produce,
+# matched WHOLE and BOUNDED (the two shapes truncation_marker emits, plus the
+# section marker) so a cap can carry one across its cut - raw, or JSON-escaped when
+# the text sits inside a serialized tool result (#954: the newlines around the
+# marker are then the two characters backslash and n). Never an open-ended span:
+# an unbounded pattern over a single-line serialization matched the whole line
+# and the "capped" text grew past its input (the r1 catch).
 _DISCLOSURE_LINE_RE = re.compile(
-    r"^\.\.\. \[enhanced code truncated at \d+ chars: [^\n]*\(#721\)\]$", re.MULTILINE
+    r"\.\.\. \[enhanced code truncated at [0-9]{1,10} chars: "
+    r"(?:[0-9]{1,10} dependency parts?\(s\)? omitted|the primary code was truncated) \(#721\)\]"
 )
+_SECTION_MARKER_RE = re.compile(r"\.\.\. \[section truncated at [0-9]{1,10} chars \(#731\)\]")
+# what may follow a real notice at the tail of a text: whitespace (raw) or the
+# JSON closers of the serialized result (the escaped form) - nothing else
+_TAIL_CLOSERS = re.compile(r'''[\s"\\n\}\]\}]*$''')
 
 
-def cap_keeping_disclosure(text: str, limit: int, marker: str = "\n... (truncated)") -> str:
+def _last_notice(text: str, tail_only: bool = False) -> "str | None":
+    """The notice a cap must keep: the LAST #721 disclosure or #731 section
+    marker in ``text``, and only when it sits at the text's tail (followed by
+    whitespace or the serialization's closers) - the place the reader appends
+    it. A notice-shaped line elsewhere in the content is scanned text, not the
+    tool's notice, and is not carried."""
+    last, pos = None, -1
+    for rx in (_DISCLOSURE_LINE_RE, _SECTION_MARKER_RE):
+        for m in rx.finditer(text):
+            if m.start() > pos:
+                last, pos = m.group(0), m.start()
+    if last is None:
+        return None
+    if not tail_only:
+        # the prompt caps (#927): the disclosure may sit mid-text - the agent
+        # appends include parts after the primary (the #959 boundary check refines this)
+        return last
+    tail = text[pos + len(last):]
+    return last if _TAIL_CLOSERS.match(tail) else None
+
+
+def cap_keeping_disclosure(text: str, limit: int, marker: str = "\n... (truncated)",
+                            tail_only: bool = False) -> str:
     """Cap ``text`` at ``limit`` the way the prompt builders always have (a cut and
     ``marker``), but when the text carries the #721 disclosure line, keep its LAST
     occurrence after the marker.
@@ -77,16 +109,20 @@ def cap_keeping_disclosure(text: str, limit: int, marker: str = "\n... (truncate
     so the line can sit mid-text - the last occurrence is the one kept."""
     if len(text) <= limit:
         return text
-    disclosure = _DISCLOSURE_LINE_RE.findall(text)
-    keep = f"\n{disclosure[-1]}" if disclosure else ""
+    notice = _last_notice(text, tail_only=tail_only)
+    # raw text: the notice keeps its leading newline; a JSON-escaped
+    # serialization keeps the notice as it sits (the escaped newline before it
+    # is part of the kept span)
+    escaped = bool(notice) and text[max(0, text.rfind(notice) - 2):text.rfind(notice)] == "\\n"
+    keep = (notice or "") if escaped else (f"\n{notice}" if notice else "")
     cut = limit - len(marker) - len(keep)
-    if disclosure:
-        start = text.rfind(disclosure[-1])
-        if start < cut < start + len(disclosure[-1]):
-            # the cut would have landed inside the kept line: cut before it instead
+    if notice:
+        start = text.rfind(notice)
+        if start < cut < start + len(notice):
+            # the cut would have landed inside the kept notice: cut before it instead
             cut = start
     head = text[:cut]
-    if disclosure:
+    if notice:
         head = head.rstrip("\n")
     return head + marker + keep
 
