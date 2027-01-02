@@ -322,8 +322,13 @@ class LLMResponseError(LLMError):
                  input_tokens: int = 0, output_tokens: int = 0,
                  usage_details: Optional[dict] = None):
         super().__init__(message)
-        self.input_tokens = int(input_tokens or 0)
-        self.output_tokens = int(output_tokens or 0)
+        # #950: a provider may report a negative count on a failed call; the
+        # disclosure loop's merged usage would otherwise go net-negative and
+        # drop the whole record, siblings included - clamp at the one point
+        # every reader of these attributes shares (the persisted reader already
+        # applies the same max(0, .) fold)
+        self.input_tokens = max(0, int(input_tokens or 0))
+        self.output_tokens = max(0, int(output_tokens or 0))
         self.usage_details = usage_details
 
 

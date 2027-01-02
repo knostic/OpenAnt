@@ -53,6 +53,13 @@ def _extract_usage(
     # price_usage()/normalize_cache_usage() the tracker calls; there is no
     # second formula left to drift. Never re-add per-million arithmetic
     # here (pinned by test_price_usage_is_the_only_formula).
+    # #950: the one builder both the success and the error paths use - clamp
+    # here too, so a provider-reported negative on a SUCCESSFUL call can no more
+    # go net-negative at the merge than one on a failed call (the constructor
+    # clamp covers only the error class)
+    input_tokens = max(0, int(input_tokens or 0))
+    output_tokens = max(0, int(output_tokens or 0))
+
     from utilities.llm_client import normalize_cache_usage, price_usage
 
     cache_counts = normalize_cache_usage(usage_details)
